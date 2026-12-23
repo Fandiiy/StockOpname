@@ -1,0 +1,6 @@
+{
+  "name": "StokOpname",
+  "description": "Aplikasi input stok aktual dengan tanggal, PIC counter & checker, master data barang, scan barcode cepat, sinkronisasi offline, dan ekspor laporan ke Excel.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,26 @@
+<resources>
+    <string name="app_name">StokOpname</string>
+    <string name="app_tagline">Input stok aktual cepat, siap offline, ekspor Excel.</string>
+    <string name="sign_in_google">Masuk dengan Google</string>
+    <string name="sign_out">Keluar</string>
+    <string name="nav_opname">Opname</string>
+    <string name="nav_master">Master Data</string>
+    <string name="nav_reports">Ekspor &amp; Sinkron</string>
+    <string name="status_synced">Tersinkron</string>
+    <string name="status_pending_sync">Menunggu Sinkron</string>
+    <string name="status_offline">Mode Offline</string>
+    <string name="sync_now">Sinkronkan Sekarang</string>
+    <string name="export_excel">Ekspor Excel (.xlsx)</string>
+    <string name="scan_barcode">Scan Barcode</string>
+    <string name="add_session">Opname Baru</string>
+    <string name="add_master_item">Tambah Barang</string>
+    <string name="pick_from_master">Pilih dari Master</string>
+    <string name="import_csv">Impor CSV</string>
+    <string name="camera_permission_title">Izin Kamera Diperlukan</string>
+    <string name="camera_permission_desc">Izinkan akses kamera untuk memindai barcode atau QR code barang secara langsung.</string>
+    <string name="grant_permission">Izinkan Kamera</string>
+    <string name="manual_barcode_hint">Ketik barcode atau SKU manual…</string>
+    <string name="content_desc_app_hero">Ilustrasi proses stok opname gudang dengan barcode scanner</string>
+    <string name="content_desc_empty_shelf">Ilustrasi rak gudang kosong</string>
+    <string name="error_generic">Terjadi kesalahan. Silakan coba lagi.</string>
+</resources>

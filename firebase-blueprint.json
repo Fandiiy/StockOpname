@@ -1,0 +1,206 @@
+{
+  "entities": {
+    "MasterItem": {
+      "title": "MasterItem",
+      "description": "Data master barang referensi untuk proses stok opname",
+      "type": "object",
+      "properties": {
+        "sku": {
+          "type": "string",
+          "description": "Kode SKU barang unik per gudang (1-64 karakter)"
+        },
+        "barcode": {
+          "type": "string",
+          "description": "Kode barcode EAN/UPC/Code128/QR opsional (maks 64 karakter)"
+        },
+        "name": {
+          "type": "string",
+          "description": "Nama barang (1-120 karakter)"
+        },
+        "category": {
+          "type": "string",
+          "description": "Kategori barang opsional (maks 60 karakter)"
+        },
+        "unit": {
+          "type": "string",
+          "description": "Satuan barang seperti Pcs, Dus, Box, Kg (1-24 karakter)"
+        },
+        "location": {
+          "type": "string",
+          "description": "Lokasi rak/bin opsional (maks 60 karakter)"
+        },
+        "systemStock": {
+          "type": "integer",
+          "description": "Stok tercatat di sistem sebagai pembanding"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu pembuatan dokumen (wajib FieldValue.serverTimestamp())"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu perubahan terakhir (wajib FieldValue.serverTimestamp())"
+        }
+      },
+      "required": ["sku", "name", "unit", "systemStock", "createdAt", "updatedAt"]
+    },
+    "OpnameSession": {
+      "title": "OpnameSession",
+      "description": "Header sesi input stok aktual berisi tanggal, PIC counter, PIC checker, dan ringkasan",
+      "type": "object",
+      "properties": {
+        "sessionDate": {
+          "type": "string",
+          "description": "Tanggal opname format YYYY-MM-DD"
+        },
+        "title": {
+          "type": "string",
+          "description": "Judul sesi opname (1-100 karakter)"
+        },
+        "warehouse": {
+          "type": "string",
+          "description": "Nama gudang atau area opsional (maks 80 karakter)"
+        },
+        "picCounter": {
+          "type": "string",
+          "description": "Nama PIC Counter penghitung fisik (1-80 karakter)"
+        },
+        "picChecker": {
+          "type": "string",
+          "description": "Nama PIC Checker pemeriksa akhir (1-80 karakter)"
+        },
+        "notes": {
+          "type": "string",
+          "description": "Catatan sesi opsional (maks 400 karakter)"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["DRAFT", "SELESAI"],
+          "description": "Status sesi opname"
+        },
+        "totalItems": {
+          "type": "integer",
+          "description": "Total item yang telah diinput"
+        },
+        "matchedItems": {
+          "type": "integer",
+          "description": "Total item dengan selisih 0"
+        },
+        "varianceItems": {
+          "type": "integer",
+          "description": "Total item yang memiliki selisih"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu pembuatan sesi (wajib FieldValue.serverTimestamp())"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu pembaruan terakhir (wajib FieldValue.serverTimestamp())"
+        }
+      },
+      "required": [
+        "sessionDate",
+        "title",
+        "picCounter",
+        "picChecker",
+        "status",
+        "totalItems",
+        "matchedItems",
+        "varianceItems",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "OpnameEntry": {
+      "title": "OpnameEntry",
+      "description": "Detail item stok aktual dalam satu sesi opname (disalin dari master data saat diinput)",
+      "type": "object",
+      "properties": {
+        "masterItemId": {
+          "type": "string",
+          "description": "Referensi ID dokumen MasterItem"
+        },
+        "sku": {
+          "type": "string",
+          "description": "SKU barang (1-64 karakter)"
+        },
+        "barcode": {
+          "type": "string",
+          "description": "Barcode barang opsional (maks 64 karakter)"
+        },
+        "itemName": {
+          "type": "string",
+          "description": "Nama barang (1-120 karakter)"
+        },
+        "category": {
+          "type": "string",
+          "description": "Kategori barang opsional (maks 60 karakter)"
+        },
+        "unit": {
+          "type": "string",
+          "description": "Satuan barang (1-24 karakter)"
+        },
+        "location": {
+          "type": "string",
+          "description": "Lokasi rak barang opsional (maks 60 karakter)"
+        },
+        "systemStock": {
+          "type": "integer",
+          "description": "Stok sistem referensi"
+        },
+        "actualStock": {
+          "type": "integer",
+          "description": "Stok aktual hasil hitung fisik"
+        },
+        "variance": {
+          "type": "integer",
+          "description": "Selisih = actualStock - systemStock"
+        },
+        "note": {
+          "type": "string",
+          "description": "Catatan kondisi fisik barang opsional (maks 240 karakter)"
+        },
+        "countedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu input pertama item (wajib FieldValue.serverTimestamp())"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu perubahan jumlah terakhir (wajib FieldValue.serverTimestamp())"
+        }
+      },
+      "required": [
+        "masterItemId",
+        "sku",
+        "itemName",
+        "unit",
+        "systemStock",
+        "actualStock",
+        "variance",
+        "countedAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/master_items/{itemId}": {
+      "schema": { "$ref": "#/entities/MasterItem" },
+      "description": "Koleksi master data barang milik masing-masing pengguna"
+    },
+    "/users/{userId}/opname_sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/OpnameSession" },
+      "description": "Daftar sesi input stok aktual per pengguna"
+    },
+    "/users/{userId}/opname_sessions/{sessionId}/entries/{entryId}": {
+      "schema": { "$ref": "#/entities/OpnameEntry" },
+      "description": "Detail hitungan stok aktual per item dalam sesi opname"
+    }
+  }
+}

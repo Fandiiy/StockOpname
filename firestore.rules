@@ -1,0 +1,148 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default-deny everything unless explicitly matched below.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isValidMasterItem(data) {
+      return data.sku is string && data.sku.size() >= 1 && data.sku.size() <= 64 &&
+             (!('barcode' in data) || (data.barcode is string && data.barcode.size() <= 64)) &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+             (!('category' in data) || (data.category is string && data.category.size() <= 60)) &&
+             data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 24 &&
+             (!('location' in data) || (data.location is string && data.location.size() <= 60)) &&
+             data.systemStock is int && data.systemStock >= 0 && data.systemStock <= 1000000000 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidOpnameSession(data) {
+      return data.sessionDate is string && data.sessionDate.size() == 10 &&
+             data.sessionDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 100 &&
+             (!('warehouse' in data) || (data.warehouse is string && data.warehouse.size() <= 80)) &&
+             data.picCounter is string && data.picCounter.size() >= 1 && data.picCounter.size() <= 80 &&
+             data.picChecker is string && data.picChecker.size() >= 1 && data.picChecker.size() <= 80 &&
+             (!('notes' in data) || (data.notes is string && data.notes.size() <= 400)) &&
+             data.status in ['DRAFT', 'SELESAI'] &&
+             data.totalItems is int && data.totalItems >= 0 && data.totalItems <= 100000 &&
+             data.matchedItems is int && data.matchedItems >= 0 && data.matchedItems <= 100000 &&
+             data.varianceItems is int && data.varianceItems >= 0 && data.varianceItems <= 100000 &&
+             (data.matchedItems + data.varianceItems) == data.totalItems &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidOpnameEntry(data) {
+      return isValidId(data.masterItemId) &&
+             data.sku is string && data.sku.size() >= 1 && data.sku.size() <= 64 &&
+             (!('barcode' in data) || (data.barcode is string && data.barcode.size() <= 64)) &&
+             data.itemName is string && data.itemName.size() >= 1 && data.itemName.size() <= 120 &&
+             (!('category' in data) || (data.category is string && data.category.size() <= 60)) &&
+             data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 24 &&
+             (!('location' in data) || (data.location is string && data.location.size() <= 60)) &&
+             data.systemStock is int && data.systemStock >= 0 && data.systemStock <= 1000000000 &&
+             data.actualStock is int && data.actualStock >= 0 && data.actualStock <= 1000000000 &&
+             data.variance is int && data.variance == (data.actualStock - data.systemStock) &&
+             (!('note' in data) || (data.note is string && data.note.size() <= 240)) &&
+             isValidTimestamp(data.countedAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    // 1. Master Data Barang per Pengguna
+    match /users/{userId}/master_items/{itemId} {
+      allow get: if isOwner(userId) && isValidId(itemId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(itemId) &&
+                       incoming().keys().hasAll(['sku', 'name', 'unit', 'systemStock', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['sku', 'barcode', 'name', 'category', 'unit', 'location', 'systemStock', 'createdAt', 'updatedAt']) &&
+                       isValidMasterItem(incoming());
+
+      allow update: if isOwner(userId) &&
+                       isValidId(itemId) &&
+                       isValidMasterItem(incoming()) &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['sku', 'barcode', 'name', 'category', 'unit', 'location', 'systemStock', 'updatedAt']);
+
+      allow delete: if isOwner(userId) && isValidId(itemId);
+    }
+
+    // 2. Sesi Stok Opname per Pengguna
+    match /users/{userId}/opname_sessions/{sessionId} {
+      allow get: if isOwner(userId) && isValidId(sessionId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(sessionId) &&
+                       incoming().keys().hasAll(['sessionDate', 'title', 'picCounter', 'picChecker', 'status', 'totalItems', 'matchedItems', 'varianceItems', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['sessionDate', 'title', 'warehouse', 'picCounter', 'picChecker', 'notes', 'status', 'totalItems', 'matchedItems', 'varianceItems', 'createdAt', 'updatedAt']) &&
+                       isValidOpnameSession(incoming());
+
+      allow update: if isOwner(userId) &&
+                       isValidId(sessionId) &&
+                       isValidOpnameSession(incoming()) &&
+                       incoming().createdAt == existing().createdAt && (
+                         // Action 1: Edit metadata/counts while DRAFT
+                         (existing().status == 'DRAFT' &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['sessionDate', 'title', 'warehouse', 'picCounter', 'picChecker', 'notes', 'totalItems', 'matchedItems', 'varianceItems', 'updatedAt'])) ||
+                         // Action 2: Transition session status DRAFT <-> SELESAI
+                         (incoming().status != existing().status &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+                       );
+
+      allow delete: if isOwner(userId) && isValidId(sessionId);
+
+      // 3. Detail Hitungan Stok Aktual dalam Sesi Opname
+      match /entries/{entryId} {
+        allow get: if isOwner(userId) && isValidId(sessionId) && isValidId(entryId);
+        allow list: if isOwner(userId) && isValidId(sessionId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(sessionId) &&
+                         isValidId(entryId) &&
+                         incoming().keys().hasAll(['masterItemId', 'sku', 'itemName', 'unit', 'systemStock', 'actualStock', 'variance', 'countedAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['masterItemId', 'sku', 'barcode', 'itemName', 'category', 'unit', 'location', 'systemStock', 'actualStock', 'variance', 'note', 'countedAt', 'updatedAt']) &&
+                         isValidOpnameEntry(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(sessionId) &&
+                         isValidId(entryId) &&
+                         isValidOpnameEntry(incoming()) &&
+                         incoming().masterItemId == existing().masterItemId &&
+                         incoming().countedAt == existing().countedAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['sku', 'barcode', 'itemName', 'category', 'unit', 'location', 'systemStock', 'actualStock', 'variance', 'note', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(sessionId) && isValidId(entryId);
+      }
+    }
+  }
+}
