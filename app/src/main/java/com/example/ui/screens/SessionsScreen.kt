@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -22,21 +23,29 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CalendarToday
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.FactCheck
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.FileDownload
+import androidx.compose.material.icons.rounded.ManageAccounts
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -54,6 +63,8 @@ import com.example.data.OpnameSession
 import com.example.data.SessionStatus
 import com.example.data.SyncSnapshot
 import com.example.data.UiState
+import com.example.data.UserRole
+import com.example.data.WorkspaceInfo
 import com.example.ui.components.DateFormatUtils
 import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.MetricPillCard
@@ -66,18 +77,28 @@ import com.example.ui.theme.MonoNumericMedium
 fun SessionsScreen(
     sessionsState: UiState<SyncSnapshot<List<OpnameSession>>>,
     masterItemCount: Int,
+    activeWorkspace: WorkspaceInfo,
+    currentUserEmail: String = "",
+    isAdmin: Boolean,
+    isDefaultAdmin: Boolean = false,
     isOnline: Boolean,
     pendingWriteCount: Int,
     isSyncing: Boolean,
+    onOpenRoleManagement: () -> Unit,
     onSyncClick: () -> Unit,
     onCreateSessionClick: () -> Unit,
     onOpenMasterClick: () -> Unit,
     onSessionClick: (OpnameSession) -> Unit,
     onExportSessionClick: (OpnameSession) -> Unit,
+    onDeleteSessionClick: (OpnameSession) -> Unit = {},
+    onDeleteAllSessionsClick: () -> Unit = {},
+    onRetryClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var statusFilter by remember { mutableStateOf<SessionStatus?>(null) }
+    var pendingDeleteSession by remember { mutableStateOf<OpnameSession?>(null) }
+    var showDeleteAllConfirm by remember { mutableStateOf(false) }
 
     val semantic = LocalSemanticColors.current
 
@@ -91,23 +112,45 @@ fun SessionsScreen(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "StokOpname",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                    RoleBadge(role = if (isAdmin) UserRole.ADMIN else UserRole.PIC)
+                }
                 Text(
-                    text = "StokOpname",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = MaterialTheme.colorScheme.onBackground
-                )
-                Text(
-                    text = "Sesi input stok aktual gudang",
+                    text = if (isAdmin) activeWorkspace.title else "${activeWorkspace.title} • Mode Opname",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
-            SyncStatusBadge(
-                isOnline = isOnline,
-                pendingCount = pendingWriteCount,
-                isSyncing = isSyncing,
-                onClick = onSyncClick
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (isAdmin) {
+                    IconButton(
+                        onClick = onOpenRoleManagement,
+                        modifier = Modifier.testTag("sessions_manage_accounts_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ManageAccounts,
+                            contentDescription = "Kelola akun Admin & PIC",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+                SyncStatusBadge(
+                    isOnline = isOnline,
+                    pendingCount = pendingWriteCount,
+                    isSyncing = isSyncing,
+                    onClick = onSyncClick
+                )
+            }
         }
 
         when (sessionsState) {
@@ -127,11 +170,23 @@ fun SessionsScreen(
                         .padding(24.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = sessionsState.message,
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodyMedium
-                    )
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            text = sessionsState.message,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodyMedium,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                        )
+                        androidx.compose.material3.Button(
+                            onClick = onRetryClick,
+                            modifier = Modifier.testTag("sessions_retry_button")
+                        ) {
+                            Text("Coba Lagi")
+                        }
+                    }
                 }
             }
 
@@ -180,12 +235,21 @@ fun SessionsScreen(
                                 accentColor = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.weight(1f)
                             )
-                            MetricPillCard(
-                                label = "Master SKU",
-                                value = masterItemCount.toString(),
-                                accentColor = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.weight(1f)
-                            )
+                            if (isAdmin) {
+                                MetricPillCard(
+                                    label = "Master Item",
+                                    value = masterItemCount.toString(),
+                                    accentColor = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            } else {
+                                MetricPillCard(
+                                    label = "Sesi Aktif",
+                                    value = allSessions.count { it.parsedStatus == SessionStatus.DRAFT }.toString(),
+                                    accentColor = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
                             MetricPillCard(
                                 label = "Antre Sinkron",
                                 value = pendingWriteCount.toString(),
@@ -253,6 +317,30 @@ fun SessionsScreen(
                                 )
                             }
                         }
+
+                        if (isDefaultAdmin) {
+                            item {
+                                OutlinedButton(
+                                    onClick = { showDeleteAllConfirm = true },
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.6f)),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        contentColor = MaterialTheme.colorScheme.error
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("sessions_delete_all_button")
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.DeleteSweep,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Hapus Semua Sesi (${allSessions.size})")
+                                }
+                            }
+                        }
                     }
 
                     if (allSessions.isEmpty()) {
@@ -260,11 +348,15 @@ fun SessionsScreen(
                             Spacer(modifier = Modifier.height(6.dp))
                             EmptyStatePanel(
                                 title = "Belum Ada Sesi Opname",
-                                subtitle = "Buat sesi baru dengan tanggal, PIC Counter, dan PIC Checker untuk mulai mencatat stok aktual.",
+                                subtitle = if (isAdmin) {
+                                    "Buat sesi baru dengan tanggal, PIC Counter, dan PIC Checker untuk mulai mencatat stok aktual."
+                                } else {
+                                    "Tambahkan sesi opname baru lalu pilih atau scan item dari Master Barang untuk mengisi Qty Aktual."
+                                },
                                 primaryLabel = "Buat Sesi Opname Pertama",
                                 onPrimaryClick = onCreateSessionClick,
-                                secondaryLabel = if (masterItemCount == 0) "Siapkan Master Data Barang" else null,
-                                onSecondaryClick = if (masterItemCount == 0) onOpenMasterClick else null
+                                secondaryLabel = if (isAdmin && masterItemCount == 0) "Siapkan Master Data Barang" else null,
+                                onSecondaryClick = if (isAdmin && masterItemCount == 0) onOpenMasterClick else null
                             )
                         }
                     } else if (filteredSessions.isEmpty()) {
@@ -287,9 +379,13 @@ fun SessionsScreen(
                         items(filteredSessions, key = { it.id }) { session ->
                             SessionCard(
                                 session = session,
+                                isCreator = session.isCreatedBy(currentUserEmail),
+                                isAdmin = isAdmin,
+                                isDefaultAdmin = isDefaultAdmin,
                                 isPendingSync = pendingIds.contains(session.id),
                                 onClick = { onSessionClick(session) },
-                                onExportClick = { onExportSessionClick(session) }
+                                onExportClick = { onExportSessionClick(session) },
+                                onDeleteClick = { pendingDeleteSession = session }
                             )
                         }
                     }
@@ -297,14 +393,85 @@ fun SessionsScreen(
             }
         }
     }
+
+    if (isDefaultAdmin) {
+        pendingDeleteSession?.let { target ->
+            AlertDialog(
+                onDismissRequest = { pendingDeleteSession = null },
+                title = { Text("Hapus Sesi Opname?") },
+                text = {
+                    Text(
+                        "Sesi \"${target.title}\" beserta seluruh ${target.totalItems} item perhitungannya akan dihapus permanen.\n\nAkun pengguna (Admin/PIC), Master Data Barang, dan fitur aplikasi tetap aman & tidak terhapus."
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            pendingDeleteSession = null
+                            onDeleteSessionClick(target)
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError
+                        ),
+                        modifier = Modifier.testTag("confirm_delete_session_button")
+                    ) {
+                        Text("Hapus Sesi")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingDeleteSession = null }) {
+                        Text("Batal")
+                    }
+                }
+            )
+        }
+
+        if (showDeleteAllConfirm) {
+            val sessionCount = (sessionsState as? UiState.Success)?.data?.items?.size ?: 0
+            AlertDialog(
+                onDismissRequest = { showDeleteAllConfirm = false },
+                title = { Text("Hapus Semua Sesi Opname?") },
+                text = {
+                    Text(
+                        "Seluruh $sessionCount sesi stok opname beserta semua data hitungan aktual di dalamnya akan dihapus permanen (khusus Admin Default).\n\nAkun pengguna (Admin/PIC) dan Master Data Barang tetap aman & tidak terhapus."
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            showDeleteAllConfirm = false
+                            onDeleteAllSessionsClick()
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError
+                        ),
+                        modifier = Modifier.testTag("confirm_delete_all_sessions_button")
+                    ) {
+                        Text("Hapus Semua")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showDeleteAllConfirm = false }) {
+                        Text("Batal")
+                    }
+                }
+            )
+        }
+    }
 }
 
 @Composable
 private fun SessionCard(
     session: OpnameSession,
+    isCreator: Boolean,
+    isAdmin: Boolean,
+    isDefaultAdmin: Boolean,
     isPendingSync: Boolean,
     onClick: () -> Unit,
-    onExportClick: () -> Unit
+    onExportClick: () -> Unit,
+    onDeleteClick: () -> Unit
 ) {
     val semantic = LocalSemanticColors.current
     val isDone = session.parsedStatus == SessionStatus.SELESAI
@@ -345,6 +512,31 @@ private fun SessionCard(
                                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                             )
                         }
+                        if (!isCreator) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = semantic.warningContainer
+                            ) {
+                                Text(
+                                    text = if (session.isCreatedByPic) "PIC • HANYA LIHAT" else "HANYA LIHAT",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = semantic.warning,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        } else if (session.isCreatedByPic) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = semantic.warningContainer
+                            ) {
+                                Text(
+                                    text = "PIC",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = semantic.warning,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
                         if (isPendingSync) {
                             Icon(
                                 imageVector = Icons.Rounded.CloudUpload,
@@ -378,15 +570,31 @@ private fun SessionCard(
                     )
                 }
 
-                IconButton(
-                    onClick = onExportClick,
-                    modifier = Modifier.testTag("session_export_button_${session.id}")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.FileDownload,
-                        contentDescription = "Ekspor Excel",
-                        tint = MaterialTheme.colorScheme.primary
-                    )
+                if (isAdmin) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = onExportClick,
+                            modifier = Modifier.testTag("session_export_button_${session.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.FileDownload,
+                                contentDescription = "Ekspor Excel",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        if (isDefaultAdmin) {
+                            IconButton(
+                                onClick = onDeleteClick,
+                                modifier = Modifier.testTag("session_delete_button_${session.id}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.DeleteOutline,
+                                    contentDescription = "Hapus sesi opname",
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -440,13 +648,26 @@ private fun SessionCard(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    CountSummaryItem("Item", session.totalItems.toString(), MaterialTheme.colorScheme.onSurface)
-                    CountSummaryItem("Sesuai", session.matchedItems.toString(), semantic.success)
-                    CountSummaryItem(
-                        "Selisih",
-                        session.varianceItems.toString(),
-                        if (session.varianceItems > 0) semantic.warning else semantic.success
-                    )
+                    if (isAdmin) {
+                        CountSummaryItem("Item", session.totalItems.toString(), MaterialTheme.colorScheme.onSurface)
+                        CountSummaryItem("Sesuai", session.matchedItems.toString(), semantic.success)
+                        CountSummaryItem(
+                            "Selisih",
+                            session.varianceItems.toString(),
+                            if (session.varianceItems > 0) semantic.warning else semantic.success
+                        )
+                    } else {
+                        Text(
+                            text = "Item Dihitung",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "${session.totalItems} item",
+                            style = MonoNumericMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                 }
             }
         }

@@ -6,6 +6,7 @@
     <string name="nav_opname">Opname</string>
     <string name="nav_master">Master Data</string>
     <string name="nav_reports">Ekspor &amp; Sinkron</string>
+    <string name="nav_account_pic">Akun &amp; Sinkron</string>
     <string name="status_synced">Tersinkron</string>
     <string name="status_pending_sync">Menunggu Sinkron</string>
     <string name="status_offline">Mode Offline</string>
@@ -19,7 +20,7 @@
     <string name="camera_permission_title">Izin Kamera Diperlukan</string>
     <string name="camera_permission_desc">Izinkan akses kamera untuk memindai barcode atau QR code barang secara langsung.</string>
     <string name="grant_permission">Izinkan Kamera</string>
-    <string name="manual_barcode_hint">Ketik barcode atau SKU manual…</string>
+    <string name="manual_barcode_hint">Ketik Item Code / barcode manual…</string>
     <string name="content_desc_app_hero">Ilustrasi proses stok opname gudang dengan barcode scanner</string>
     <string name="content_desc_empty_shelf">Ilustrasi rak gudang kosong</string>
     <string name="error_generic">Terjadi kesalahan. Silakan coba lagi.</string>

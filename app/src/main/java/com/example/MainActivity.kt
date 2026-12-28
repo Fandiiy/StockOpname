@@ -1,5 +1,6 @@
 package com.example
 
+import android.content.Context
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -15,7 +16,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Assessment
 import androidx.compose.material.icons.outlined.FactCheck
@@ -30,7 +30,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
@@ -40,7 +39,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -64,21 +62,29 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.auth.signOut
+import com.example.data.AppConfig
 import com.example.data.ExcelExporter
 import com.example.data.NetworkMonitor
 import com.example.data.StockRepository
 import com.example.data.UiState
+import com.example.data.WorkspaceAccessState
 import com.example.ui.StokOpnameViewModel
+import com.example.ui.components.OperationProgressDialog
 import com.example.ui.components.SessionFormDialog
 import com.example.ui.screens.AuthScreen
+import com.example.ui.screens.CheckingAccessScreen
 import com.example.ui.screens.MasterDataScreen
 import com.example.ui.screens.ReportsSyncScreen
+import com.example.ui.screens.RoleManagementScreen
 import com.example.ui.screens.SessionDetailScreen
 import com.example.ui.screens.SessionsScreen
 import com.example.ui.theme.StokOpnameTheme
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -105,6 +111,8 @@ private enum class AppTab(
 @Composable
 private fun AppContent() {
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+    var isVerifyingLoginGate by remember { mutableStateOf(false) }
+    var authBlockedMessage by remember { mutableStateOf<String?>(null) }
 
     DisposableEffect(Unit) {
         val listener = FirebaseAuth.AuthStateListener { auth ->
@@ -115,14 +123,33 @@ private fun AppContent() {
     }
 
     val user = currentUser
-    if (user == null) {
-        AuthScreen(onAuthSuccess = { currentUser = Firebase.auth.currentUser })
+    if (user == null || isVerifyingLoginGate) {
+        AuthScreen(
+            initialErrorMessage = authBlockedMessage,
+            onClearExternalError = { authBlockedMessage = null },
+            onVerifyingChanged = { verifying ->
+                isVerifyingLoginGate = verifying
+                if (!verifying) {
+                    currentUser = Firebase.auth.currentUser
+                }
+            },
+            onAuthSuccess = {
+                authBlockedMessage = null
+                isVerifyingLoginGate = false
+                currentUser = Firebase.auth.currentUser
+            }
+        )
     } else {
         key(user.uid) {
             StokOpnameShell(
                 currentUserId = user.uid,
                 userEmail = user.email.orEmpty(),
-                userName = user.displayName.orEmpty()
+                userName = user.displayName.orEmpty(),
+                onForceSignOutWithMessage = { msg ->
+                    authBlockedMessage = msg
+                    isVerifyingLoginGate = false
+                    currentUser = null
+                }
             )
         }
     }
@@ -132,7 +159,8 @@ private fun AppContent() {
 private fun StokOpnameShell(
     currentUserId: String,
     userEmail: String,
-    userName: String
+    userName: String,
+    onForceSignOutWithMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -145,322 +173,454 @@ private fun StokOpnameShell(
                 val app = checkNotNull(this[APPLICATION_KEY]) {
                     "APPLICATION_KEY missing from CreationExtras"
                 }
+                val prefs = app.getSharedPreferences("stokopname_prefs", Context.MODE_PRIVATE)
                 StokOpnameViewModel(
                     repository = StockRepository(app),
                     networkMonitor = NetworkMonitor(app),
-                    currentUserId = currentUserId
+                    prefs = prefs,
+                    currentUserId = currentUserId,
+                    currentUserEmail = userEmail,
+                    currentUserName = userName
                 )
             }
         }
     )
 
-    val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
-    val masterItemsState by viewModel.masterItemsState.collectAsStateWithLifecycle()
-    val sessionsState by viewModel.sessionsState.collectAsStateWithLifecycle()
-    val entriesState by viewModel.entriesState.collectAsStateWithLifecycle()
-    val selectedSessionId by viewModel.selectedSessionId.collectAsStateWithLifecycle()
-    val pendingWriteCount by viewModel.pendingWriteCount.collectAsStateWithLifecycle()
-    val isSyncing by viewModel.isSyncing.collectAsStateWithLifecycle()
-    val isExporting by viewModel.isExporting.collectAsStateWithLifecycle()
-    val lastSyncedLabel by viewModel.lastSyncedLabel.collectAsStateWithLifecycle()
+    val accessState by viewModel.accessState.collectAsStateWithLifecycle()
 
-    val snackbarHostState = remember { SnackbarHostState() }
-    LaunchedEffect(viewModel) {
-        viewModel.events.collect { msg ->
-            snackbarHostState.showSnackbar(msg)
+    when (val access = accessState) {
+        WorkspaceAccessState.Checking -> {
+            CheckingAccessScreen()
+            return
         }
-    }
 
-    var currentTab by remember { mutableStateOf(AppTab.OPNAME) }
-    var showCreateSessionDialog by remember { mutableStateOf(false) }
-    var showAddMasterDialog by remember { mutableStateOf(false) }
-    var pendingExport by remember { mutableStateOf<Pair<String, ByteArray>?>(null) }
-
-    val saveDocumentLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument(ExcelExporter.XLSX_MIME)
-    ) { uri ->
-        val export = pendingExport
-        pendingExport = null
-        if (uri != null && export != null) {
-            try {
-                context.contentResolver.openOutputStream(uri)?.use { stream ->
-                    stream.write(export.second)
-                }
-                viewModel.emitMessage("Laporan Excel tersimpan: ${export.first}")
-            } catch (e: Exception) {
-                viewModel.emitMessage("Gagal menyimpan file: ${e.localizedMessage ?: "error"}")
+        is WorkspaceAccessState.Unauthorized -> {
+            CheckingAccessScreen()
+            LaunchedEffect(access.email) {
+                val msg = "Akun ${access.email.ifBlank { userEmail }} belum didaftarkan atau aksesnya telah dicabut oleh Admin. Hubungi Admin Utama (${AppConfig.DEFAULT_ADMIN_EMAIL}) untuk mendaftarkan email Anda."
+                onForceSignOutWithMessage(msg)
+                signOut(credentialManager, scope)
             }
+            return
         }
-    }
 
-    val allMasterItems = (masterItemsState as? UiState.Success)?.data?.items.orEmpty()
-    val allSessions = (sessionsState as? UiState.Success)?.data?.items.orEmpty()
-    val activeSession = remember(allSessions, selectedSessionId) {
-        allSessions.firstOrNull { it.id == selectedSessionId }
-    }
+        is WorkspaceAccessState.Authorized -> {
+            val activeWorkspace = access.workspace
+            val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
+            val isAdmin by viewModel.isAdmin.collectAsStateWithLifecycle()
+            val membersState by viewModel.membersState.collectAsStateWithLifecycle()
+            val masterItemsState by viewModel.masterItemsState.collectAsStateWithLifecycle()
+            val sessionsState by viewModel.sessionsState.collectAsStateWithLifecycle()
+            val entriesState by viewModel.entriesState.collectAsStateWithLifecycle()
+            val selectedSessionId by viewModel.selectedSessionId.collectAsStateWithLifecycle()
+            val pendingWriteCount by viewModel.pendingWriteCount.collectAsStateWithLifecycle()
+            val isSyncing by viewModel.isSyncing.collectAsStateWithLifecycle()
+            val isExporting by viewModel.isExporting.collectAsStateWithLifecycle()
+            val operationProgress by viewModel.operationProgress.collectAsStateWithLifecycle()
+            val lastSyncedLabel by viewModel.lastSyncedLabel.collectAsStateWithLifecycle()
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val useRail = maxWidth >= 600.dp
-
-        Scaffold(
-            contentWindowInsets = WindowInsets.safeDrawing,
-            snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-            bottomBar = {
-                if (!useRail && activeSession == null) {
-                    NavigationBar {
-                        AppTab.entries.forEach { tab ->
-                            val selected = currentTab == tab
-                            NavigationBarItem(
-                                selected = selected,
-                                onClick = { currentTab = tab },
-                                icon = {
-                                    Icon(
-                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                        contentDescription = stringResource(tab.labelRes)
-                                    )
-                                },
-                                label = { Text(stringResource(tab.labelRes)) },
-                                modifier = Modifier.testTag("nav_${tab.name.lowercase()}")
-                            )
-                        }
-                    }
-                }
-            },
-            floatingActionButton = {
-                if (activeSession == null) {
-                    when (currentTab) {
-                        AppTab.OPNAME -> {
-                            ExtendedFloatingActionButton(
-                                onClick = { showCreateSessionDialog = true },
-                                icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
-                                text = { Text(stringResource(R.string.add_session)) },
-                                modifier = Modifier.testTag("fab_new_session")
-                            )
-                        }
-
-                        AppTab.MASTER -> {
-                            ExtendedFloatingActionButton(
-                                onClick = { showAddMasterDialog = true },
-                                icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
-                                text = { Text(stringResource(R.string.add_master_item)) },
-                                modifier = Modifier.testTag("fab_new_master")
-                            )
-                        }
-
-                        AppTab.REPORTS -> Unit
-                    }
+            val snackbarHostState = remember { SnackbarHostState() }
+            LaunchedEffect(viewModel) {
+                viewModel.events.collect { msg ->
+                    snackbarHostState.showSnackbar(msg)
                 }
             }
-        ) { innerPadding ->
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-            ) {
-                if (useRail && activeSession == null) {
-                    NavigationRail(modifier = Modifier.fillMaxHeight()) {
-                        AppTab.entries.forEach { tab ->
-                            val selected = currentTab == tab
-                            NavigationRailItem(
-                                selected = selected,
-                                onClick = { currentTab = tab },
-                                icon = {
-                                    Icon(
-                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                        contentDescription = stringResource(tab.labelRes)
-                                    )
-                                },
-                                label = { Text(stringResource(tab.labelRes)) }
-                            )
-                        }
-                    }
-                }
 
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxSize(),
-                    contentAlignment = Alignment.TopCenter
-                ) {
-                    val contentMod = Modifier
-                        .widthIn(max = 840.dp)
-                        .fillMaxSize()
+            var currentTab by remember { mutableStateOf(AppTab.OPNAME) }
+            var showCreateSessionDialog by remember { mutableStateOf(false) }
+            var showAddMasterDialog by remember { mutableStateOf(false) }
+            var showRoleManagement by remember { mutableStateOf(false) }
+            var pendingExport by remember { mutableStateOf<Pair<String, ByteArray>?>(null) }
 
-                    if (activeSession != null) {
-                        SessionDetailScreen(
-                            session = activeSession,
-                            entriesState = entriesState,
-                            masterItems = allMasterItems,
-                            isOnline = isOnline,
-                            pendingWriteCount = pendingWriteCount,
-                            onSyncClick = { viewModel.syncNow() },
-                            onBack = { viewModel.selectSession(null) },
-                            onExportExcel = {
-                                viewModel.exportSessionWorkbook(activeSession) { fileName, bytes ->
-                                    pendingExport = fileName to bytes
-                                }
-                            },
-                            onUpdateSession = { draft -> viewModel.updateSessionMetadata(draft) },
-                            onToggleStatus = { viewModel.toggleSessionStatus(activeSession) },
-                            onDeleteSession = { viewModel.deleteSession(activeSession) },
-                            onRecordMasterItem = { master, qty, note, silent ->
-                                viewModel.recordMasterItemCount(
-                                    sessionId = activeSession.id,
-                                    masterItem = master,
-                                    actualStock = qty,
-                                    note = note,
-                                    silent = silent
-                                )
-                            },
-                            onAdjustEntry = { entry, qty, note ->
-                                viewModel.adjustEntryStock(activeSession.id, entry, qty, note)
-                            },
-                            onDeleteEntry = { entry ->
-                                viewModel.deleteEntry(activeSession.id, entry)
-                            },
-                            onSaveNewMasterItem = { draft, onCreated ->
-                                viewModel.saveMasterItem(draft) { newId ->
-                                    val created = com.example.data.MasterItem(
-                                        id = newId,
-                                        sku = draft.sku,
-                                        barcode = draft.barcode,
-                                        name = draft.name,
-                                        category = draft.category,
-                                        unit = draft.unit,
-                                        location = draft.location,
-                                        systemStock = draft.systemStock
-                                    )
-                                    onCreated(created)
-                                }
-                            },
-                            findMasterByCode = { viewModel.findMasterByCode(it) },
-                            modifier = contentMod
-                        )
-                    } else {
-                        when (currentTab) {
-                            AppTab.OPNAME -> {
-                                SessionsScreen(
-                                    sessionsState = sessionsState,
-                                    masterItemCount = allMasterItems.size,
-                                    isOnline = isOnline,
-                                    pendingWriteCount = pendingWriteCount,
-                                    isSyncing = isSyncing,
-                                    onSyncClick = { viewModel.syncNow() },
-                                    onCreateSessionClick = { showCreateSessionDialog = true },
-                                    onOpenMasterClick = { currentTab = AppTab.MASTER },
-                                    onSessionClick = { session ->
-                                        viewModel.selectSession(session.id)
-                                    },
-                                    onExportSessionClick = { session ->
-                                        viewModel.exportSessionWorkbook(session) { fileName, bytes ->
-                                            pendingExport = fileName to bytes
-                                        }
-                                    },
-                                    modifier = contentMod
-                                )
-                            }
-
-                            AppTab.MASTER -> {
-                                MasterDataScreen(
-                                    masterItemsState = masterItemsState,
-                                    isOnline = isOnline,
-                                    pendingWriteCount = pendingWriteCount,
-                                    isSyncing = isSyncing,
-                                    onSyncClick = { viewModel.syncNow() },
-                                    onSaveMasterItem = { viewModel.saveMasterItem(it) },
-                                    onDeleteMasterItem = { viewModel.deleteMasterItem(it) },
-                                    onImportCsv = { viewModel.importMasterCsv(it) },
-                                    onMessage = { viewModel.emitMessage(it) },
-                                    showAddDialogExternal = showAddMasterDialog,
-                                    onDismissAddDialogExternal = { showAddMasterDialog = false },
-                                    modifier = contentMod
-                                )
-                            }
-
-                            AppTab.REPORTS -> {
-                                ReportsSyncScreen(
-                                    userEmail = userEmail,
-                                    userName = userName,
-                                    isOnline = isOnline,
-                                    pendingWriteCount = pendingWriteCount,
-                                    isSyncing = isSyncing,
-                                    isExporting = isExporting,
-                                    lastSyncedLabel = lastSyncedLabel,
-                                    sessions = allSessions,
-                                    masterCount = allMasterItems.size,
-                                    onSyncNow = { viewModel.syncNow() },
-                                    onExportSession = { session ->
-                                        viewModel.exportSessionWorkbook(session) { fileName, bytes ->
-                                            pendingExport = fileName to bytes
-                                        }
-                                    },
-                                    onExportAllRecap = {
-                                        viewModel.exportAllSessionsRecap { fileName, bytes ->
-                                            pendingExport = fileName to bytes
-                                        }
-                                    },
-                                    onSignOut = {
-                                        viewModel.selectSession(null)
-                                        signOut(credentialManager, scope)
-                                    },
-                                    modifier = contentMod
-                                )
-                            }
-                        }
-                    }
+            // Immediately eject PIC from Admin-only tabs/screens if role changes live.
+            LaunchedEffect(isAdmin) {
+                if (!isAdmin) {
+                    if (currentTab == AppTab.MASTER) currentTab = AppTab.OPNAME
+                    showRoleManagement = false
+                    showAddMasterDialog = false
                 }
             }
-        }
-    }
 
-    if (showCreateSessionDialog) {
-        SessionFormDialog(
-            onDismiss = { showCreateSessionDialog = false },
-            onSave = { draft ->
-                showCreateSessionDialog = false
-                viewModel.createSession(draft)
+            val visibleTabs = remember(isAdmin) {
+                if (isAdmin) AppTab.entries else listOf(AppTab.OPNAME, AppTab.REPORTS)
             }
-        )
-    }
 
-    // Export options dialog (Save to Device via SAF OR Share via FileProvider)
-    pendingExport?.let { (fileName, bytes) ->
-        AlertDialog(
-            onDismissRequest = { pendingExport = null },
-            title = { Text("Laporan Excel Siap") },
-            text = {
-                Text("File \"$fileName\" (${bytes.size / 1024 + 1} KB) siap disimpan ke perangkat atau dibagikan ke WhatsApp / Email / Drive.")
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
+            val saveDocumentLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.CreateDocument(ExcelExporter.XLSX_MIME)
+            ) { uri ->
+                val export = pendingExport
+                pendingExport = null
+                if (uri != null && export != null) {
+                    scope.launch {
                         try {
-                            val tempFile = ExcelExporter.saveTempWorkbook(context, fileName, bytes)
-                            val shareIntent = ExcelExporter.createShareIntent(context, tempFile)
-                            context.startActivity(
-                                android.content.Intent.createChooser(shareIntent, "Bagikan Laporan Excel")
-                            )
+                            withContext(Dispatchers.IO) {
+                                context.contentResolver.openOutputStream(uri)?.use { stream ->
+                                    stream.write(export.second)
+                                }
+                            }
+                            viewModel.emitMessage("Laporan Excel tersimpan: ${export.first}")
                         } catch (e: Exception) {
-                            viewModel.emitMessage("Gagal membagikan file: ${e.localizedMessage ?: "error"}")
-                        } finally {
-                            pendingExport = null
+                            viewModel.emitMessage("Gagal menyimpan file: ${e.localizedMessage ?: "error"}")
+                        }
+                    }
+                }
+            }
+
+            val allMasterItems = (masterItemsState as? UiState.Success)?.data?.items.orEmpty()
+            val allSessions = (sessionsState as? UiState.Success)?.data?.items.orEmpty()
+            val memberCount = (membersState as? UiState.Success)?.data?.items
+                ?.count { !AppConfig.isDefaultAdminEmail(it.email) } ?: 0
+            val activeSession = remember(allSessions, selectedSessionId) {
+                allSessions.firstOrNull { it.id == selectedSessionId }
+            }
+            val inSubScreen = activeSession != null || (showRoleManagement && isAdmin)
+
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val useRail = maxWidth >= 600.dp
+
+                Scaffold(
+                    contentWindowInsets = WindowInsets.safeDrawing,
+                    snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+                    bottomBar = {
+                        if (!useRail && !inSubScreen) {
+                            NavigationBar {
+                                visibleTabs.forEach { tab ->
+                                    val selected = currentTab == tab
+                                    val label = if (tab == AppTab.REPORTS && !isAdmin) {
+                                        stringResource(R.string.nav_account_pic)
+                                    } else {
+                                        stringResource(tab.labelRes)
+                                    }
+                                    NavigationBarItem(
+                                        selected = selected,
+                                        onClick = { currentTab = tab },
+                                        icon = {
+                                            Icon(
+                                                imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                                contentDescription = label
+                                            )
+                                        },
+                                        label = { Text(label) },
+                                        modifier = Modifier.testTag("nav_${tab.name.lowercase()}")
+                                    )
+                                }
+                            }
                         }
                     },
-                    modifier = Modifier.testTag("export_share_button")
-                ) {
-                    Icon(Icons.Rounded.Share, contentDescription = null)
-                    Text("  Bagikan")
-                }
-            },
-            dismissButton = {
-                OutlinedButton(
-                    onClick = { saveDocumentLauncher.launch(fileName) },
-                    modifier = Modifier.testTag("export_save_button")
-                ) {
-                    Icon(Icons.Rounded.FileDownload, contentDescription = null)
-                    Text("  Simpan")
+                    floatingActionButton = {
+                        if (!inSubScreen) {
+                            when (currentTab) {
+                                AppTab.OPNAME -> {
+                                    ExtendedFloatingActionButton(
+                                        onClick = { showCreateSessionDialog = true },
+                                        icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
+                                        text = { Text(stringResource(R.string.add_session)) },
+                                        modifier = Modifier.testTag("fab_new_session")
+                                    )
+                                }
+
+                                AppTab.MASTER -> {
+                                    if (isAdmin) {
+                                        ExtendedFloatingActionButton(
+                                            onClick = { showAddMasterDialog = true },
+                                            icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
+                                            text = { Text(stringResource(R.string.add_master_item)) },
+                                            modifier = Modifier.testTag("fab_new_master")
+                                        )
+                                    }
+                                }
+
+                                AppTab.REPORTS -> Unit
+                            }
+                        }
+                    }
+                ) { innerPadding ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(innerPadding)
+                    ) {
+                        if (useRail && !inSubScreen) {
+                            NavigationRail(modifier = Modifier.fillMaxHeight()) {
+                                visibleTabs.forEach { tab ->
+                                    val selected = currentTab == tab
+                                    val label = if (tab == AppTab.REPORTS && !isAdmin) {
+                                        stringResource(R.string.nav_account_pic)
+                                    } else {
+                                        stringResource(tab.labelRes)
+                                    }
+                                    NavigationRailItem(
+                                        selected = selected,
+                                        onClick = { currentTab = tab },
+                                        icon = {
+                                            Icon(
+                                                imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                                contentDescription = label
+                                            )
+                                        },
+                                        label = { Text(label) }
+                                    )
+                                }
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxSize(),
+                            contentAlignment = Alignment.TopCenter
+                        ) {
+                            val contentMod = Modifier
+                                .widthIn(max = 840.dp)
+                                .fillMaxSize()
+
+                            when {
+                                showRoleManagement && isAdmin -> {
+                                    RoleManagementScreen(
+                                        workspace = activeWorkspace,
+                                        membersState = membersState,
+                                        currentUserEmail = userEmail,
+                                        onBack = { showRoleManagement = false },
+                                        onSaveMember = { draft, existing ->
+                                            viewModel.saveMember(draft, existing)
+                                        },
+                                        onRemoveMember = { member ->
+                                            viewModel.removeMember(member)
+                                        },
+                                        modifier = contentMod
+                                    )
+                                }
+
+                                activeSession != null -> {
+                                    SessionDetailScreen(
+                                        session = activeSession,
+                                        entriesState = entriesState,
+                                        masterItems = allMasterItems,
+                                        currentUserEmail = userEmail,
+                                        isAdmin = isAdmin,
+                                        isDefaultAdmin = viewModel.isDefaultAdmin,
+                                        isOnline = isOnline,
+                                        pendingWriteCount = pendingWriteCount,
+                                        onSyncClick = { viewModel.syncNow() },
+                                        onBack = { viewModel.selectSession(null) },
+                                        onExportExcel = {
+                                            viewModel.exportSessionWorkbook(activeSession) { fileName, bytes ->
+                                                pendingExport = fileName to bytes
+                                            }
+                                        },
+                                        onUpdateSession = { draft -> viewModel.updateSessionMetadata(draft) },
+                                        onToggleStatus = { viewModel.toggleSessionStatus(activeSession) },
+                                        onFinishSession = { viewModel.finishSession(activeSession) },
+                                        onDeleteSession = { viewModel.deleteSession(activeSession) },
+                                        onRecordMasterItem = { master, qty, note, silent ->
+                                            viewModel.recordMasterItemCount(
+                                                sessionId = activeSession.id,
+                                                masterItem = master,
+                                                actualQty = qty,
+                                                note = note,
+                                                silent = silent
+                                            )
+                                        },
+                                        onAdjustEntry = { entry, qty, note ->
+                                            viewModel.adjustEntryStock(activeSession.id, entry, qty, note)
+                                        },
+                                        onDeleteEntry = { entry ->
+                                            viewModel.deleteEntry(activeSession.id, entry)
+                                        },
+                                        onAddUnlistedItem = { draft ->
+                                            viewModel.addUnlistedItem(activeSession.id, draft)
+                                        },
+                                        onSaveNewMasterItem = { draft, onCreated ->
+                                            viewModel.saveMasterItem(draft) { newId ->
+                                                val created = com.example.data.MasterItem(
+                                                    id = newId,
+                                                    itemCode = draft.itemCode,
+                                                    description = draft.description,
+                                                    um = draft.um,
+                                                    location = draft.location,
+                                                    gudang = draft.gudang,
+                                                    qty = draft.qty
+                                                )
+                                                onCreated(created)
+                                            }
+                                        },
+                                        findMasterByCode = { viewModel.findMasterByCode(it) },
+                                        findMastersByCode = { viewModel.findMastersByCode(it) },
+                                        modifier = contentMod
+                                    )
+                                }
+
+                                else -> {
+                                    when (currentTab) {
+                                        AppTab.OPNAME -> {
+                                            SessionsScreen(
+                                                sessionsState = sessionsState,
+                                                masterItemCount = allMasterItems.size,
+                                                activeWorkspace = activeWorkspace,
+                                                currentUserEmail = userEmail,
+                                                isAdmin = isAdmin,
+                                                isDefaultAdmin = viewModel.isDefaultAdmin,
+                                                isOnline = isOnline,
+                                                pendingWriteCount = pendingWriteCount,
+                                                isSyncing = isSyncing,
+                                                onOpenRoleManagement = {
+                                                    if (isAdmin) showRoleManagement = true
+                                                },
+                                                onSyncClick = { viewModel.syncNow() },
+                                                onCreateSessionClick = { showCreateSessionDialog = true },
+                                                onOpenMasterClick = {
+                                                    if (isAdmin) currentTab = AppTab.MASTER
+                                                },
+                                                onSessionClick = { session ->
+                                                    viewModel.selectSession(session.id)
+                                                },
+                                                onExportSessionClick = { session ->
+                                                    viewModel.exportSessionWorkbook(session) { fileName, bytes ->
+                                                        pendingExport = fileName to bytes
+                                                    }
+                                                },
+                                                onDeleteSessionClick = { session ->
+                                                    viewModel.deleteSession(session)
+                                                },
+                                                onDeleteAllSessionsClick = {
+                                                    viewModel.deleteAllSessions()
+                                                },
+                                                onRetryClick = { viewModel.retryLoadingData() },
+                                                modifier = contentMod
+                                            )
+                                        }
+
+                                        AppTab.MASTER -> {
+                                            if (isAdmin) {
+                                                MasterDataScreen(
+                                                    masterItemsState = masterItemsState,
+                                                    isDefaultAdmin = viewModel.isDefaultAdmin,
+                                                    isOnline = isOnline,
+                                                    pendingWriteCount = pendingWriteCount,
+                                                    isSyncing = isSyncing,
+                                                    onSyncClick = { viewModel.syncNow() },
+                                                    onSaveMasterItem = { viewModel.saveMasterItem(it) },
+                                                    onDeleteMasterItem = { viewModel.deleteMasterItem(it) },
+                                                    onDeleteAllMasterItems = { viewModel.deleteAllMasterItems() },
+                                                    onImportFile = { name, bytes ->
+                                                        viewModel.importMasterFile(name, bytes)
+                                                    },
+                                                    onMessage = { viewModel.emitMessage(it) },
+                                                    showAddDialogExternal = showAddMasterDialog,
+                                                    onDismissAddDialogExternal = { showAddMasterDialog = false },
+                                                    onRetryClick = { viewModel.retryLoadingData() },
+                                                    modifier = contentMod
+                                                )
+                                            }
+                                        }
+
+                                        AppTab.REPORTS -> {
+                                            ReportsSyncScreen(
+                                                userEmail = userEmail,
+                                                userName = userName,
+                                                activeWorkspace = activeWorkspace,
+                                                isAdmin = isAdmin,
+                                                isDefaultAdmin = viewModel.isDefaultAdmin,
+                                                memberCount = memberCount,
+                                                isOnline = isOnline,
+                                                pendingWriteCount = pendingWriteCount,
+                                                isSyncing = isSyncing,
+                                                isExporting = isExporting,
+                                                lastSyncedLabel = lastSyncedLabel,
+                                                sessions = allSessions,
+                                                masterCount = allMasterItems.size,
+                                                onOpenRoleManagement = {
+                                                    if (isAdmin) showRoleManagement = true
+                                                },
+                                                onSyncNow = { viewModel.syncNow() },
+                                                onExportSession = { session ->
+                                                    viewModel.exportSessionWorkbook(session) { fileName, bytes ->
+                                                        pendingExport = fileName to bytes
+                                                    }
+                                                },
+                                                onExportAllRecap = {
+                                                    viewModel.exportAllSessionsRecap { fileName, bytes ->
+                                                        pendingExport = fileName to bytes
+                                                    }
+                                                },
+                                                onDeleteAllSessions = { viewModel.deleteAllSessions() },
+                                                onDeleteAllMasterItems = { viewModel.deleteAllMasterItems() },
+                                                onSignOut = {
+                                                    showRoleManagement = false
+                                                    viewModel.selectSession(null)
+                                                    signOut(credentialManager, scope)
+                                                },
+                                                modifier = contentMod
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
-        )
+
+            if (showCreateSessionDialog) {
+                SessionFormDialog(
+                    onDismiss = { showCreateSessionDialog = false },
+                    onSave = { draft ->
+                        showCreateSessionDialog = false
+                        viewModel.createSession(draft)
+                    }
+                )
+            }
+
+            // Export options dialog (Admin only — Save to Device via SAF OR Share via FileProvider)
+            if (isAdmin) {
+                pendingExport?.let { (fileName, bytes) ->
+                    AlertDialog(
+                        onDismissRequest = { pendingExport = null },
+                        title = { Text("Laporan Excel Siap") },
+                        text = {
+                            Text("File \"$fileName\" (${bytes.size / 1024 + 1} KB) siap disimpan ke perangkat atau dibagikan ke WhatsApp / Email / Drive.")
+                        },
+                        confirmButton = {
+                            Button(
+                                onClick = {
+                                    scope.launch {
+                                        try {
+                                            val tempFile = withContext(Dispatchers.IO) {
+                                                ExcelExporter.saveTempWorkbook(context, fileName, bytes)
+                                            }
+                                            val shareIntent = ExcelExporter.createShareIntent(context, tempFile)
+                                            context.startActivity(
+                                                android.content.Intent.createChooser(shareIntent, "Bagikan Laporan Excel")
+                                            )
+                                        } catch (e: Exception) {
+                                            viewModel.emitMessage("Gagal membagikan file: ${e.localizedMessage ?: "error"}")
+                                        } finally {
+                                            pendingExport = null
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.testTag("export_share_button")
+                            ) {
+                                Icon(Icons.Rounded.Share, contentDescription = null)
+                                Text("  Bagikan")
+                            }
+                        },
+                        dismissButton = {
+                            OutlinedButton(
+                                onClick = { saveDocumentLauncher.launch(fileName) },
+                                modifier = Modifier.testTag("export_save_button")
+                            ) {
+                                Icon(Icons.Rounded.FileDownload, contentDescription = null)
+                                Text("  Simpan")
+                            }
+                        }
+                    )
+                }
+
+                operationProgress?.let { progress ->
+                    OperationProgressDialog(progress = progress)
+                }
+            }
+        }
     }
 }

@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.ui.theme.LocalSemanticColors
 import com.example.ui.theme.MonoNumericMedium
+import com.example.data.QtyUtils
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -65,10 +66,7 @@ object DateFormatUtils {
         }
     }
 
-    fun formatVariance(variance: Long): String = when {
-        variance > 0 -> "+$variance"
-        else -> variance.toString()
-    }
+    fun formatVariance(variance: Double): String = QtyUtils.formatSignedQty(variance)
 }
 
 @Composable
@@ -151,17 +149,17 @@ fun SyncStatusBadge(
 
 @Composable
 fun VarianceBadge(
-    variance: Long,
+    variance: Double,
     modifier: Modifier = Modifier
 ) {
     val semantic = LocalSemanticColors.current
     val (bg, fg, label) = when {
-        variance == 0L -> Triple(semantic.successContainer, semantic.success, "0 Sesuai")
-        variance > 0L -> Triple(semantic.warningContainer, semantic.warning, "+$variance Lebih")
+        QtyUtils.isZero(variance) -> Triple(semantic.successContainer, semantic.success, "0 Sesuai")
+        variance > 0.0 -> Triple(semantic.warningContainer, semantic.warning, "${QtyUtils.formatSignedQty(variance)} Lebih")
         else -> Triple(
             MaterialTheme.colorScheme.errorContainer,
             MaterialTheme.colorScheme.error,
-            "$variance Kurang"
+            "${QtyUtils.formatQty(variance)} Kurang"
         )
     }
     Surface(

@@ -18,3 +18,5 @@ local.properties
 debug.keystore
 .android-preview/
 *-debug.log
+debug.keystore.base64
+.build-outputs/

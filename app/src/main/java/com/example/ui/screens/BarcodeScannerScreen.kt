@@ -2,6 +2,8 @@ package com.example.ui.screens
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.media.AudioManager
+import android.media.ToneGenerator
 import android.os.SystemClock
 import android.util.Log
 import android.view.ViewGroup
@@ -51,6 +53,8 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.FlashOff
 import androidx.compose.material.icons.rounded.FlashOn
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
@@ -101,6 +105,7 @@ fun BarcodeScannerOverlay(
     quickIncrementEnabled: Boolean,
     onToggleQuickMode: (Boolean) -> Unit = {},
     lastScanFeedback: String? = null,
+    isCodeKnown: ((String) -> Boolean)? = null,
     onCodeDetected: (String) -> Unit,
     onClose: () -> Unit
 ) {
@@ -130,10 +135,20 @@ fun BarcodeScannerOverlay(
     }
 
     var torchEnabled by remember { mutableStateOf(false) }
+    var soundEnabled by remember { mutableStateOf(true) }
     var cameraRef by remember { mutableStateOf<Camera?>(null) }
     var manualCode by remember { mutableStateOf("") }
     var lastCode by remember { mutableStateOf("") }
     var lastTimestamp by remember { mutableLongStateOf(0L) }
+
+    val toneGenerator = remember {
+        runCatching { ToneGenerator(AudioManager.STREAM_NOTIFICATION, 85) }.getOrNull()
+    }
+    DisposableEffect(toneGenerator) {
+        onDispose {
+            runCatching { toneGenerator?.release() }
+        }
+    }
 
     val submitCode: (String, Boolean) -> Unit = { raw, fromCamera ->
         val trimmed = raw.trim()
@@ -143,6 +158,11 @@ fun BarcodeScannerOverlay(
             lastCode = trimmed
             lastTimestamp = now
             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            if (soundEnabled) {
+                val known = isCodeKnown?.invoke(trimmed) ?: true
+                val tone = if (known) ToneGenerator.TONE_PROP_BEEP else ToneGenerator.TONE_PROP_NACK
+                runCatching { toneGenerator?.startTone(tone, if (known) 100 else 220) }
+            }
             onCodeDetected(trimmed)
         }
     }
@@ -209,7 +229,7 @@ fun BarcodeScannerOverlay(
                     }
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = "Anda tetap dapat mengetik barcode atau SKU manual di bawah.",
+                        text = "Anda tetap dapat mengetik Item Code atau barcode manual di bawah.",
                         style = MaterialTheme.typography.bodySmall,
                         color = Color.White.copy(alpha = 0.6f),
                         textAlign = TextAlign.Center
@@ -297,19 +317,30 @@ fun BarcodeScannerOverlay(
                             maxLines = 1
                         )
                     }
-                    FilledTonalIconButton(
-                        onClick = {
-                            val next = !torchEnabled
-                            torchEnabled = next
-                            cameraRef?.cameraControl?.enableTorch(next)
-                        },
-                        enabled = hasCameraPermission,
-                        modifier = Modifier.testTag("scanner_torch_button")
-                    ) {
-                        Icon(
-                            imageVector = if (torchEnabled) Icons.Rounded.FlashOn else Icons.Rounded.FlashOff,
-                            contentDescription = if (torchEnabled) "Matikan senter" else "Nyalakan senter"
-                        )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilledTonalIconButton(
+                            onClick = { soundEnabled = !soundEnabled },
+                            modifier = Modifier.testTag("scanner_sound_button")
+                        ) {
+                            Icon(
+                                imageVector = if (soundEnabled) Icons.Rounded.VolumeUp else Icons.Rounded.VolumeOff,
+                                contentDescription = if (soundEnabled) "Bisukan suara scan" else "Aktifkan suara scan"
+                            )
+                        }
+                        FilledTonalIconButton(
+                            onClick = {
+                                val next = !torchEnabled
+                                torchEnabled = next
+                                cameraRef?.cameraControl?.enableTorch(next)
+                            },
+                            enabled = hasCameraPermission,
+                            modifier = Modifier.testTag("scanner_torch_button")
+                        ) {
+                            Icon(
+                                imageVector = if (torchEnabled) Icons.Rounded.FlashOn else Icons.Rounded.FlashOff,
+                                contentDescription = if (torchEnabled) "Matikan senter" else "Nyalakan senter"
+                            )
+                        }
                     }
                 }
 
@@ -325,7 +356,7 @@ fun BarcodeScannerOverlay(
                         ) {
                             Row(modifier = Modifier.padding(4.dp)) {
                                 ModePill(
-                                    label = "Scan Cepat (+1)",
+                                    label = "Baris Baru (1)",
                                     selected = quickIncrementEnabled,
                                     onClick = { onToggleQuickMode(true) }
                                 )
@@ -387,7 +418,7 @@ fun BarcodeScannerOverlay(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "Input Barcode / SKU Manual",
+                        text = "Input Item Code / Barcode Manual",
                         style = MaterialTheme.typography.labelMedium,
                         color = Color.White.copy(alpha = 0.8f)
                     )

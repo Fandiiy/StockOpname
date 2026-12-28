@@ -10,6 +10,10 @@ import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import com.example.R
+import com.example.data.AccountAccessCheck
+import com.example.data.AppConfig
+import com.example.data.NetworkMonitor
+import com.example.data.StockRepository
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -30,15 +34,63 @@ tailrec fun Context?.findActivity(): Activity? = when (this) {
     else -> null
 }
 
+private suspend fun forceSignOutImmediate(credentialManager: CredentialManager) {
+    withContext(NonCancellable) {
+        try {
+            credentialManager.clearCredentialState(ClearCredentialStateRequest())
+        } catch (e: Exception) {
+            Log.w("Auth", "Failed to clear credential state: ${e.message}")
+        } finally {
+            Firebase.auth.signOut()
+        }
+    }
+}
+
+private suspend fun verifyRegisteredOrSignOut(
+    context: Context,
+    credentialManager: CredentialManager,
+    email: String
+): String? {
+    val repo = StockRepository(context)
+    val isOnline = NetworkMonitor(context).isCurrentlyOnline()
+    return when (val check = repo.verifyAccountAccess(email, isOnline)) {
+        AccountAccessCheck.Allowed -> null
+        is AccountAccessCheck.Denied -> {
+            forceSignOutImmediate(credentialManager)
+            "Akun ${check.email.ifBlank { email }} belum didaftarkan oleh Admin. Hubungi Admin Utama (${AppConfig.DEFAULT_ADMIN_EMAIL}) untuk mendaftarkan email Anda sebelum masuk."
+        }
+        is AccountAccessCheck.OfflineError -> {
+            forceSignOutImmediate(credentialManager)
+            check.message
+        }
+    }
+}
+
 fun attemptAutoSignIn(
     context: Context,
     credentialManager: CredentialManager,
     onAuthSuccess: () -> Unit,
     onUnauthenticated: () -> Unit,
+    onAuthRejected: (String) -> Unit = {},
+    onVerifyingChanged: (Boolean) -> Unit = {},
     scope: CoroutineScope
 ) {
-    if (Firebase.auth.currentUser != null) {
-        onAuthSuccess()
+    val existingUser = Firebase.auth.currentUser
+    if (existingUser != null) {
+        scope.launch {
+            onVerifyingChanged(true)
+            val rejection = verifyRegisteredOrSignOut(
+                context = context,
+                credentialManager = credentialManager,
+                email = existingUser.email.orEmpty()
+            )
+            onVerifyingChanged(false)
+            if (rejection == null) {
+                onAuthSuccess()
+            } else {
+                onAuthRejected(rejection)
+            }
+        }
         return
     }
     val activity = context.findActivity() ?: run {
@@ -64,16 +116,27 @@ fun attemptAutoSignIn(
         try {
             val cred = credentialManager.getCredential(activity, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+                onVerifyingChanged(true)
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-                Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null))
+                val authResult = Firebase.auth
+                    .signInWithCredential(GoogleAuthProvider.getCredential(token, null))
                     .await()
-                onAuthSuccess()
+                val email = authResult.user?.email.orEmpty()
+                val rejection = verifyRegisteredOrSignOut(context, credentialManager, email)
+                onVerifyingChanged(false)
+                if (rejection == null) {
+                    onAuthSuccess()
+                } else {
+                    onAuthRejected(rejection)
+                }
             } else {
                 onUnauthenticated()
             }
         } catch (e: CancellationException) {
+            onVerifyingChanged(false)
             throw e
         } catch (_: Exception) {
+            onVerifyingChanged(false)
             onUnauthenticated()
         }
     }
@@ -85,7 +148,8 @@ fun onGoogleSignInClicked(
     onAuthSuccess: () -> Unit,
     onAuthError: (String) -> Unit,
     scope: CoroutineScope,
-    onAuthCancelled: () -> Unit = {}
+    onAuthCancelled: () -> Unit = {},
+    onVerifyingChanged: (Boolean) -> Unit = {}
 ) {
     val activity = context.findActivity() ?: run {
         onAuthError("Konteks Activity tidak ditemukan untuk membuka Google Sign-In.")
@@ -106,19 +170,31 @@ fun onGoogleSignInClicked(
         try {
             val cred = credentialManager.getCredential(activity, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+                onVerifyingChanged(true)
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-                Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null))
+                val authResult = Firebase.auth
+                    .signInWithCredential(GoogleAuthProvider.getCredential(token, null))
                     .await()
-                onAuthSuccess()
+                val email = authResult.user?.email.orEmpty()
+                val rejection = verifyRegisteredOrSignOut(context, credentialManager, email)
+                onVerifyingChanged(false)
+                if (rejection == null) {
+                    onAuthSuccess()
+                } else {
+                    onAuthError(rejection)
+                }
             } else {
                 onAuthError("Tipe kredensial tidak didukung.")
             }
         } catch (e: GetCredentialCancellationException) {
+            onVerifyingChanged(false)
             Log.w("Auth", "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
             onAuthCancelled()
         } catch (e: CancellationException) {
+            onVerifyingChanged(false)
             throw e
         } catch (e: Exception) {
+            onVerifyingChanged(false)
             Log.e("Auth", "Google Sign-In failed", e)
             onAuthError(e.localizedMessage ?: "Gagal masuk dengan Google.")
         }
@@ -131,15 +207,7 @@ fun signOut(
     onSignOutComplete: () -> Unit = {}
 ) {
     scope.launch {
-        withContext(NonCancellable) {
-            try {
-                credentialManager.clearCredentialState(ClearCredentialStateRequest())
-            } catch (e: Exception) {
-                Log.w("Auth", "Failed to clear credential state: ${e.message}")
-            } finally {
-                Firebase.auth.signOut()
-                onSignOutComplete()
-            }
-        }
+        forceSignOutImmediate(credentialManager)
+        onSignOutComplete()
     }
 }

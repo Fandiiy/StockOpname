@@ -77,21 +77,24 @@ object ExcelExporter {
         entries: List<OpnameEntry>
     ) {
         val exportedAt = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale("id", "ID")).format(Date())
-        val sheet1Xml = buildSummarySheetXml(session, entries, exportedAt)
-        val sheet2Xml = buildDetailSheetXml(session, entries)
+        val itemSummaries = OpnameAggregations.summarizeByItem(entries)
+        val sheet1Xml = buildSummarySheetXml(session, entries, itemSummaries, exportedAt)
+        val sheet2Xml = buildItemSummarySheetXml(session, itemSummaries)
+        val sheet3Xml = buildDetailSheetXml(session, entries)
 
         ZipOutputStream(outputStream).use { zip ->
-            addZipText(zip, "[Content_Types].xml", contentTypesXml(2))
+            addZipText(zip, "[Content_Types].xml", contentTypesXml(3))
             addZipText(zip, "_rels/.rels", rootRelsXml())
             addZipText(
                 zip,
                 "xl/workbook.xml",
-                workbookXml(listOf("Ringkasan Opname", "Detail Stok Aktual"))
+                workbookXml(listOf("Ringkasan Opname", "Rekap Per Item", "Detail Stok Aktual"))
             )
-            addZipText(zip, "xl/_rels/workbook.xml.rels", workbookRelsXml(2))
+            addZipText(zip, "xl/_rels/workbook.xml.rels", workbookRelsXml(3))
             addZipText(zip, "xl/styles.xml", stylesXml())
             addZipText(zip, "xl/worksheets/sheet1.xml", sheet1Xml)
             addZipText(zip, "xl/worksheets/sheet2.xml", sheet2Xml)
+            addZipText(zip, "xl/worksheets/sheet3.xml", sheet3Xml)
         }
     }
 
@@ -127,19 +130,21 @@ object ExcelExporter {
     private fun buildSummarySheetXml(
         session: OpnameSession,
         entries: List<OpnameEntry>,
+        itemSummaries: List<ItemOpnameSummary>,
         exportedAt: String
     ): String {
-        val totalSystem = entries.sumOf { it.systemStock }
-        val totalActual = entries.sumOf { it.actualStock }
-        val totalVariance = totalActual - totalSystem
-        val matched = entries.count { it.variance == 0L }
-        val surplus = entries.count { it.variance > 0L }
-        val shortage = entries.count { it.variance < 0L }
+        val totalSystem = QtyUtils.roundQty(itemSummaries.sumOf { it.systemQty })
+        val totalActual = QtyUtils.roundQty(itemSummaries.sumOf { it.totalActualQty })
+        val totalVariance = QtyUtils.computeVariance(totalActual, totalSystem)
+        val matched = itemSummaries.count { !it.unlisted && QtyUtils.isZero(it.netVariance) }
+        val surplus = itemSummaries.count { !it.unlisted && it.netVariance > QtyUtils.EPSILON }
+        val shortage = itemSummaries.count { !it.unlisted && it.netVariance < -QtyUtils.EPSILON }
+        val unlistedCount = itemSummaries.count { it.unlisted }
 
         val sb = StringBuilder()
         sb.append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
         sb.append("""<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">""")
-        sb.append("""<cols><col min="1" max="1" width="26" customWidth="1"/><col min="2" max="2" width="38" customWidth="1"/></cols>""")
+        sb.append("""<cols><col min="1" max="1" width="32" customWidth="1"/><col min="2" max="2" width="38" customWidth="1"/></cols>""")
         sb.append("<sheetData>")
 
         sb.append(rowXml(1, listOf(strCell("A1", "LAPORAN HASIL STOK OPNAME", STYLE_TITLE))))
@@ -147,31 +152,152 @@ object ExcelExporter {
         sb.append(rowXml(4, listOf(strCell("A4", "INFORMASI SESI", STYLE_HEADER), strCell("B4", "NILAI", STYLE_HEADER))))
         sb.append(rowXml(5, listOf(strCell("A5", "Judul Sesi", STYLE_LABEL), strCell("B5", session.title, STYLE_TEXT))))
         sb.append(rowXml(6, listOf(strCell("A6", "Tanggal Opname", STYLE_LABEL), strCell("B6", session.sessionDate, STYLE_TEXT))))
-        sb.append(rowXml(7, listOf(strCell("A7", "Gudang / Lokasi", STYLE_LABEL), strCell("B7", session.warehouse.ifBlank { "-" }, STYLE_TEXT))))
+        sb.append(rowXml(7, listOf(strCell("A7", "Gudang / Area", STYLE_LABEL), strCell("B7", session.warehouse.ifBlank { "-" }, STYLE_TEXT))))
         sb.append(rowXml(8, listOf(strCell("A8", "PIC Counter", STYLE_LABEL), strCell("B8", session.picCounter, STYLE_TEXT))))
         sb.append(rowXml(9, listOf(strCell("A9", "PIC Checker", STYLE_LABEL), strCell("B9", session.picChecker, STYLE_TEXT))))
         sb.append(rowXml(10, listOf(strCell("A10", "Status Sesi", STYLE_LABEL), strCell("B10", session.parsedStatus.label, STYLE_TEXT))))
         sb.append(rowXml(11, listOf(strCell("A11", "Catatan", STYLE_LABEL), strCell("B11", session.notes.ifBlank { "-" }, STYLE_TEXT))))
 
-        sb.append(rowXml(13, listOf(strCell("A13", "RINGKASAN HASIL", STYLE_HEADER), strCell("B13", "JUMLAH", STYLE_HEADER))))
-        sb.append(rowXml(14, listOf(strCell("A14", "Total SKU Diinput", STYLE_LABEL), numCell("B14", entries.size.toLong(), STYLE_NUMBER))))
-        sb.append(rowXml(15, listOf(strCell("A15", "Item Sesuai (Selisih 0)", STYLE_LABEL), numCell("B15", matched.toLong(), STYLE_OK))))
-        sb.append(rowXml(16, listOf(strCell("A16", "Item Selisih Lebih (+)", STYLE_LABEL), numCell("B16", surplus.toLong(), STYLE_WARN))))
-        sb.append(rowXml(17, listOf(strCell("A17", "Item Selisih Kurang (-)", STYLE_LABEL), numCell("B17", shortage.toLong(), STYLE_ERR))))
-        sb.append(rowXml(18, listOf(strCell("A18", "Total Qty Stok Sistem", STYLE_LABEL), numCell("B18", totalSystem, STYLE_NUMBER))))
-        sb.append(rowXml(19, listOf(strCell("A19", "Total Qty Stok Aktual", STYLE_LABEL), numCell("B19", totalActual, STYLE_NUMBER))))
+        sb.append(rowXml(13, listOf(strCell("A13", "RINGKASAN HASIL (PER ITEM UNIK)", STYLE_HEADER), strCell("B13", "JUMLAH", STYLE_HEADER))))
+        sb.append(rowXml(14, listOf(strCell("A14", "Total Item Unik", STYLE_LABEL), numCell("B14", itemSummaries.size.toDouble(), STYLE_NUMBER))))
+        sb.append(rowXml(15, listOf(strCell("A15", "Total Baris Input", STYLE_LABEL), numCell("B15", entries.size.toDouble(), STYLE_NUMBER))))
+        sb.append(rowXml(16, listOf(strCell("A16", "Item Sesuai (Selisih 0)", STYLE_LABEL), numCell("B16", matched.toDouble(), STYLE_OK))))
+        sb.append(rowXml(17, listOf(strCell("A17", "Item Selisih Lebih (+)", STYLE_LABEL), numCell("B17", surplus.toDouble(), STYLE_WARN))))
+        sb.append(rowXml(18, listOf(strCell("A18", "Item Selisih Kurang (-)", STYLE_LABEL), numCell("B18", shortage.toDouble(), STYLE_ERR))))
+        sb.append(rowXml(19, listOf(strCell("A19", "Item Temuan (Tidak di Master)", STYLE_LABEL), numCell("B19", unlistedCount.toDouble(), STYLE_WARN))))
+        sb.append(rowXml(20, listOf(strCell("A20", "Total Qty Sistem (Unik)", STYLE_LABEL), numCell("B20", totalSystem, STYLE_NUMBER))))
+        sb.append(rowXml(21, listOf(strCell("A21", "Total Qty Aktual", STYLE_LABEL), numCell("B21", totalActual, STYLE_NUMBER))))
         sb.append(
             rowXml(
-                20,
+                22,
                 listOf(
-                    strCell("A20", "Total Selisih Qty", STYLE_TOTAL_LABEL),
-                    numCell("B20", totalVariance, STYLE_TOTAL_NUM)
+                    strCell("A22", "Total Selisih Qty", STYLE_TOTAL_LABEL),
+                    numCell("B22", totalVariance, STYLE_TOTAL_NUM)
                 )
             )
         )
 
         sb.append("</sheetData>")
         sb.append("""<mergeCells count="2"><mergeCell ref="A1:B1"/><mergeCell ref="A2:B2"/></mergeCells>""")
+        sb.append("</worksheet>")
+        return sb.toString()
+    }
+
+    private fun buildItemSummarySheetXml(
+        session: OpnameSession,
+        itemSummaries: List<ItemOpnameSummary>
+    ): String {
+        val sb = StringBuilder()
+        sb.append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
+        sb.append("""<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">""")
+        sb.append("""<sheetViews><sheetView workbookViewId="0"><pane ySplit="4" topLeftCell="A5" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>""")
+        sb.append(
+            """<cols>""" +
+                """<col min="1" max="1" width="6" customWidth="1"/>""" +
+                """<col min="2" max="2" width="18" customWidth="1"/>""" +
+                """<col min="3" max="3" width="34" customWidth="1"/>""" +
+                """<col min="4" max="4" width="10" customWidth="1"/>""" +
+                """<col min="5" max="5" width="16" customWidth="1"/>""" +
+                """<col min="6" max="6" width="18" customWidth="1"/>""" +
+                """<col min="7" max="7" width="11" customWidth="1"/>""" +
+                """<col min="8" max="8" width="13" customWidth="1"/>""" +
+                """<col min="9" max="9" width="14" customWidth="1"/>""" +
+                """<col min="10" max="10" width="14" customWidth="1"/>""" +
+                """<col min="11" max="11" width="12" customWidth="1"/>""" +
+                """</cols>"""
+        )
+        sb.append("<sheetData>")
+
+        sb.append(rowXml(1, listOf(strCell("A1", "REKAP PER ITEM — ${session.title} (${session.sessionDate})", STYLE_TITLE))))
+        sb.append(
+            rowXml(
+                2,
+                listOf(
+                    strCell(
+                        "A2",
+                        "Qty Sistem dihitung 1x per item unik; Total Aktual merupakan penjumlahan seluruh baris input.",
+                        STYLE_SUBTITLE
+                    )
+                )
+            )
+        )
+
+        val headers = listOf(
+            "No", "Item Code", "Description", "U/M", "Location",
+            "Gudang", "Jml Baris", "Qty Sistem", "Total Aktual", "Selisih Akhir", "Status"
+        )
+        sb.append(
+            rowXml(
+                4,
+                headers.mapIndexed { idx, label ->
+                    strCell("${colLetter(idx)}4", label, STYLE_HEADER)
+                }
+            )
+        )
+
+        var rowIdx = 5
+        itemSummaries.forEachIndexed { index, summary ->
+            val varianceStyle = when {
+                summary.unlisted -> STYLE_WARN
+                QtyUtils.isZero(summary.netVariance) -> STYLE_OK
+                summary.netVariance > 0.0 -> STYLE_WARN
+                else -> STYLE_ERR
+            }
+            val statusLabel = when {
+                summary.unlisted -> "TEMUAN"
+                QtyUtils.isZero(summary.netVariance) -> "SESUAI"
+                summary.netVariance > 0.0 -> "LEBIH"
+                else -> "KURANG"
+            }
+            sb.append(
+                rowXml(
+                    rowIdx,
+                    listOf(
+                        numCell("A$rowIdx", (index + 1).toDouble(), STYLE_NUMBER_CENTER),
+                        strCell("B$rowIdx", summary.itemCode, STYLE_TEXT),
+                        strCell("C$rowIdx", summary.description, STYLE_TEXT),
+                        strCell("D$rowIdx", summary.um, STYLE_TEXT_CENTER),
+                        strCell("E$rowIdx", summary.location, STYLE_TEXT),
+                        strCell("F$rowIdx", summary.gudang, STYLE_TEXT),
+                        numCell("G$rowIdx", summary.lineCount.toDouble(), STYLE_NUMBER_CENTER),
+                        numCell("H$rowIdx", summary.systemQty, STYLE_NUMBER),
+                        numCell("I$rowIdx", summary.totalActualQty, STYLE_NUMBER),
+                        formulaCell("J$rowIdx", "I$rowIdx-H$rowIdx", summary.netVariance, varianceStyle),
+                        strCell("K$rowIdx", statusLabel, varianceStyle)
+                    )
+                )
+            )
+            rowIdx++
+        }
+
+        if (itemSummaries.isNotEmpty()) {
+            val lastDataRow = rowIdx - 1
+            val totalLines = itemSummaries.sumOf { it.lineCount }.toDouble()
+            val totalSys = QtyUtils.roundQty(itemSummaries.sumOf { it.systemQty })
+            val totalAct = QtyUtils.roundQty(itemSummaries.sumOf { it.totalActualQty })
+            val totalVar = QtyUtils.computeVariance(totalAct, totalSys)
+            sb.append(
+                rowXml(
+                    rowIdx,
+                    listOf(
+                        strCell("A$rowIdx", "", STYLE_TOTAL_LABEL),
+                        strCell("B$rowIdx", "", STYLE_TOTAL_LABEL),
+                        strCell("C$rowIdx", "TOTAL PER ITEM UNIK", STYLE_TOTAL_LABEL),
+                        strCell("D$rowIdx", "", STYLE_TOTAL_LABEL),
+                        strCell("E$rowIdx", "", STYLE_TOTAL_LABEL),
+                        strCell("F$rowIdx", "", STYLE_TOTAL_LABEL),
+                        formulaCell("G$rowIdx", "SUM(G5:G$lastDataRow)", totalLines, STYLE_TOTAL_NUM),
+                        formulaCell("H$rowIdx", "SUM(H5:H$lastDataRow)", totalSys, STYLE_TOTAL_NUM),
+                        formulaCell("I$rowIdx", "SUM(I5:I$lastDataRow)", totalAct, STYLE_TOTAL_NUM),
+                        formulaCell("J$rowIdx", "SUM(J5:J$lastDataRow)", totalVar, STYLE_TOTAL_NUM),
+                        strCell("K$rowIdx", "", STYLE_TOTAL_LABEL)
+                    )
+                )
+            )
+        }
+
+        sb.append("</sheetData>")
+        sb.append("""<mergeCells count="2"><mergeCell ref="A1:K1"/><mergeCell ref="A2:K2"/></mergeCells>""")
         sb.append("</worksheet>")
         return sb.toString()
     }
@@ -187,17 +313,16 @@ object ExcelExporter {
         sb.append(
             """<cols>""" +
                 """<col min="1" max="1" width="6" customWidth="1"/>""" +
-                """<col min="2" max="2" width="16" customWidth="1"/>""" +
-                """<col min="3" max="3" width="18" customWidth="1"/>""" +
-                """<col min="4" max="4" width="32" customWidth="1"/>""" +
+                """<col min="2" max="2" width="18" customWidth="1"/>""" +
+                """<col min="3" max="3" width="34" customWidth="1"/>""" +
+                """<col min="4" max="4" width="10" customWidth="1"/>""" +
                 """<col min="5" max="5" width="16" customWidth="1"/>""" +
-                """<col min="6" max="6" width="10" customWidth="1"/>""" +
-                """<col min="7" max="7" width="14" customWidth="1"/>""" +
-                """<col min="8" max="8" width="14" customWidth="1"/>""" +
-                """<col min="9" max="9" width="14" customWidth="1"/>""" +
-                """<col min="10" max="10" width="14" customWidth="1"/>""" +
-                """<col min="11" max="11" width="12" customWidth="1"/>""" +
-                """<col min="12" max="12" width="28" customWidth="1"/>""" +
+                """<col min="6" max="6" width="18" customWidth="1"/>""" +
+                """<col min="7" max="7" width="13" customWidth="1"/>""" +
+                """<col min="8" max="8" width="13" customWidth="1"/>""" +
+                """<col min="9" max="9" width="13" customWidth="1"/>""" +
+                """<col min="10" max="10" width="12" customWidth="1"/>""" +
+                """<col min="11" max="11" width="28" customWidth="1"/>""" +
                 """</cols>"""
         )
         sb.append("<sheetData>")
@@ -217,9 +342,8 @@ object ExcelExporter {
         )
 
         val headers = listOf(
-            "No", "SKU", "Barcode", "Nama Barang", "Kategori",
-            "Satuan", "Lokasi", "Stok Sistem", "Stok Aktual",
-            "Selisih", "Status", "Catatan"
+            "No", "Item Code", "Description", "U/M", "Location",
+            "Gudang", "Qty Sistem", "Qty Aktual", "Selisih", "Status", "Catatan"
         )
         sb.append(
             rowXml(
@@ -233,31 +357,32 @@ object ExcelExporter {
         var rowIdx = 5
         entries.forEachIndexed { index, entry ->
             val varianceStyle = when {
-                entry.variance == 0L -> STYLE_OK
-                entry.variance > 0L -> STYLE_WARN
+                entry.unlisted -> STYLE_WARN
+                QtyUtils.isZero(entry.variance) -> STYLE_OK
+                entry.variance > 0.0 -> STYLE_WARN
                 else -> STYLE_ERR
             }
             val statusLabel = when {
-                entry.variance == 0L -> "SESUAI"
-                entry.variance > 0L -> "LEBIH"
+                entry.unlisted -> "TEMUAN"
+                QtyUtils.isZero(entry.variance) -> "SESUAI"
+                entry.variance > 0.0 -> "LEBIH"
                 else -> "KURANG"
             }
             sb.append(
                 rowXml(
                     rowIdx,
                     listOf(
-                        numCell("A$rowIdx", (index + 1).toLong(), STYLE_NUMBER_CENTER),
-                        strCell("B$rowIdx", entry.sku, STYLE_TEXT),
-                        strCell("C$rowIdx", entry.barcode, STYLE_TEXT),
-                        strCell("D$rowIdx", entry.itemName, STYLE_TEXT),
-                        strCell("E$rowIdx", entry.category, STYLE_TEXT),
-                        strCell("F$rowIdx", entry.unit, STYLE_TEXT_CENTER),
-                        strCell("G$rowIdx", entry.location, STYLE_TEXT),
-                        numCell("H$rowIdx", entry.systemStock, STYLE_NUMBER),
-                        numCell("I$rowIdx", entry.actualStock, STYLE_NUMBER),
-                        formulaCell("J$rowIdx", "I$rowIdx-H$rowIdx", entry.variance, varianceStyle),
-                        strCell("K$rowIdx", statusLabel, varianceStyle),
-                        strCell("L$rowIdx", entry.note, STYLE_TEXT)
+                        numCell("A$rowIdx", (index + 1).toDouble(), STYLE_NUMBER_CENTER),
+                        strCell("B$rowIdx", entry.itemCode, STYLE_TEXT),
+                        strCell("C$rowIdx", entry.description, STYLE_TEXT),
+                        strCell("D$rowIdx", entry.um, STYLE_TEXT_CENTER),
+                        strCell("E$rowIdx", entry.location, STYLE_TEXT),
+                        strCell("F$rowIdx", entry.gudang, STYLE_TEXT),
+                        numCell("G$rowIdx", entry.systemQty, STYLE_NUMBER),
+                        numCell("H$rowIdx", entry.actualQty, STYLE_NUMBER),
+                        formulaCell("I$rowIdx", "H$rowIdx-G$rowIdx", entry.variance, varianceStyle),
+                        strCell("J$rowIdx", statusLabel, varianceStyle),
+                        strCell("K$rowIdx", entry.note, STYLE_TEXT)
                     )
                 )
             )
@@ -266,32 +391,29 @@ object ExcelExporter {
 
         if (entries.isNotEmpty()) {
             val lastDataRow = rowIdx - 1
-            val totalSys = entries.sumOf { it.systemStock }
-            val totalAct = entries.sumOf { it.actualStock }
-            val totalVar = totalAct - totalSys
+            val totalAct = QtyUtils.roundQty(entries.sumOf { it.actualQty })
             sb.append(
                 rowXml(
                     rowIdx,
                     listOf(
                         strCell("A$rowIdx", "", STYLE_TOTAL_LABEL),
                         strCell("B$rowIdx", "", STYLE_TOTAL_LABEL),
-                        strCell("C$rowIdx", "", STYLE_TOTAL_LABEL),
-                        strCell("D$rowIdx", "TOTAL KESELURUHAN", STYLE_TOTAL_LABEL),
+                        strCell("C$rowIdx", "TOTAL BARIS INPUT (lihat sheet Rekap Per Item untuk selisih unik)", STYLE_TOTAL_LABEL),
+                        strCell("D$rowIdx", "", STYLE_TOTAL_LABEL),
                         strCell("E$rowIdx", "", STYLE_TOTAL_LABEL),
                         strCell("F$rowIdx", "", STYLE_TOTAL_LABEL),
-                        strCell("G$rowIdx", "", STYLE_TOTAL_LABEL),
-                        formulaCell("H$rowIdx", "SUM(H5:H$lastDataRow)", totalSys, STYLE_TOTAL_NUM),
-                        formulaCell("I$rowIdx", "SUM(I5:I$lastDataRow)", totalAct, STYLE_TOTAL_NUM),
-                        formulaCell("J$rowIdx", "SUM(J5:J$lastDataRow)", totalVar, STYLE_TOTAL_NUM),
-                        strCell("K$rowIdx", "", STYLE_TOTAL_LABEL),
-                        strCell("L$rowIdx", "", STYLE_TOTAL_LABEL)
+                        strCell("G$rowIdx", "-", STYLE_TOTAL_LABEL),
+                        formulaCell("H$rowIdx", "SUM(H5:H$lastDataRow)", totalAct, STYLE_TOTAL_NUM),
+                        strCell("I$rowIdx", "-", STYLE_TOTAL_LABEL),
+                        strCell("J$rowIdx", "", STYLE_TOTAL_LABEL),
+                        strCell("K$rowIdx", "", STYLE_TOTAL_LABEL)
                     )
                 )
             )
         }
 
         sb.append("</sheetData>")
-        sb.append("""<mergeCells count="2"><mergeCell ref="A1:L1"/><mergeCell ref="A2:L2"/></mergeCells>""")
+        sb.append("""<mergeCells count="2"><mergeCell ref="A1:K1"/><mergeCell ref="A2:K2"/></mergeCells>""")
         sb.append("</worksheet>")
         return sb.toString()
     }
@@ -315,6 +437,7 @@ object ExcelExporter {
                 """<col min="8" max="8" width="12" customWidth="1"/>""" +
                 """<col min="9" max="9" width="12" customWidth="1"/>""" +
                 """<col min="10" max="10" width="12" customWidth="1"/>""" +
+                """<col min="11" max="11" width="12" customWidth="1"/>""" +
                 """</cols>"""
         )
         sb.append("<sheetData>")
@@ -322,7 +445,7 @@ object ExcelExporter {
         sb.append(rowXml(2, listOf(strCell("A2", "Diekspor pada: $exportedAt", STYLE_SUBTITLE))))
         val headers = listOf(
             "No", "Tanggal", "Judul Sesi", "Gudang", "PIC Counter",
-            "PIC Checker", "Status", "Total SKU", "Sesuai", "Selisih"
+            "PIC Checker", "Status", "Item Unik", "Total Baris", "Sesuai", "Selisih"
         )
         sb.append(
             rowXml(
@@ -332,29 +455,29 @@ object ExcelExporter {
         )
         var rowIdx = 5
         sessionsWithEntries.forEachIndexed { idx, (session, entries) ->
-            val matched = entries.count { it.variance == 0L }.toLong()
-            val variance = entries.size.toLong() - matched
+            val counts = SessionSummaryCounts.fromEntries(entries)
             sb.append(
                 rowXml(
                     rowIdx,
                     listOf(
-                        numCell("A$rowIdx", (idx + 1).toLong(), STYLE_NUMBER_CENTER),
+                        numCell("A$rowIdx", (idx + 1).toDouble(), STYLE_NUMBER_CENTER),
                         strCell("B$rowIdx", session.sessionDate, STYLE_TEXT_CENTER),
                         strCell("C$rowIdx", session.title, STYLE_TEXT),
                         strCell("D$rowIdx", session.warehouse.ifBlank { "-" }, STYLE_TEXT),
                         strCell("E$rowIdx", session.picCounter, STYLE_TEXT),
                         strCell("F$rowIdx", session.picChecker, STYLE_TEXT),
                         strCell("G$rowIdx", session.parsedStatus.label, STYLE_TEXT_CENTER),
-                        numCell("H$rowIdx", entries.size.toLong(), STYLE_NUMBER),
-                        numCell("I$rowIdx", matched, STYLE_OK),
-                        numCell("J$rowIdx", variance, if (variance > 0) STYLE_WARN else STYLE_OK)
+                        numCell("H$rowIdx", counts.totalItems.toDouble(), STYLE_NUMBER),
+                        numCell("I$rowIdx", entries.size.toDouble(), STYLE_NUMBER),
+                        numCell("J$rowIdx", counts.matchedItems.toDouble(), STYLE_OK),
+                        numCell("K$rowIdx", counts.varianceItems.toDouble(), if (counts.varianceItems > 0) STYLE_WARN else STYLE_OK)
                     )
                 )
             )
             rowIdx++
         }
         sb.append("</sheetData>")
-        sb.append("""<mergeCells count="2"><mergeCell ref="A1:J1"/><mergeCell ref="A2:J2"/></mergeCells>""")
+        sb.append("""<mergeCells count="2"><mergeCell ref="A1:K1"/><mergeCell ref="A2:K2"/></mergeCells>""")
         sb.append("</worksheet>")
         return sb.toString()
     }
@@ -371,20 +494,22 @@ object ExcelExporter {
                 """<col min="2" max="2" width="22" customWidth="1"/>""" +
                 """<col min="3" max="3" width="18" customWidth="1"/>""" +
                 """<col min="4" max="4" width="18" customWidth="1"/>""" +
-                """<col min="5" max="5" width="16" customWidth="1"/>""" +
-                """<col min="6" max="6" width="18" customWidth="1"/>""" +
-                """<col min="7" max="7" width="30" customWidth="1"/>""" +
-                """<col min="8" max="8" width="10" customWidth="1"/>""" +
-                """<col min="9" max="9" width="13" customWidth="1"/>""" +
+                """<col min="5" max="5" width="18" customWidth="1"/>""" +
+                """<col min="6" max="6" width="32" customWidth="1"/>""" +
+                """<col min="7" max="7" width="10" customWidth="1"/>""" +
+                """<col min="8" max="8" width="16" customWidth="1"/>""" +
+                """<col min="9" max="9" width="18" customWidth="1"/>""" +
                 """<col min="10" max="10" width="13" customWidth="1"/>""" +
                 """<col min="11" max="11" width="13" customWidth="1"/>""" +
-                """<col min="12" max="12" width="26" customWidth="1"/>""" +
+                """<col min="12" max="12" width="13" customWidth="1"/>""" +
+                """<col min="13" max="13" width="26" customWidth="1"/>""" +
                 """</cols>"""
         )
         sb.append("<sheetData>")
         val headers = listOf(
-            "Tanggal", "Sesi", "PIC Counter", "PIC Checker", "SKU", "Barcode",
-            "Nama Barang", "Satuan", "Stok Sistem", "Stok Aktual", "Selisih", "Catatan"
+            "Tanggal", "Sesi", "PIC Counter", "PIC Checker", "Item Code",
+            "Description", "U/M", "Location", "Gudang",
+            "Qty Sistem", "Qty Aktual", "Selisih", "Catatan"
         )
         sb.append(
             rowXml(
@@ -396,9 +521,15 @@ object ExcelExporter {
         sessionsWithEntries.forEach { (session, entries) ->
             entries.forEach { entry ->
                 val vStyle = when {
-                    entry.variance == 0L -> STYLE_OK
-                    entry.variance > 0L -> STYLE_WARN
+                    entry.unlisted -> STYLE_WARN
+                    QtyUtils.isZero(entry.variance) -> STYLE_OK
+                    entry.variance > 0.0 -> STYLE_WARN
                     else -> STYLE_ERR
+                }
+                val noteWithTag = when {
+                    entry.unlisted && entry.note.isNotBlank() -> "[TEMUAN] ${entry.note}"
+                    entry.unlisted -> "[TEMUAN]"
+                    else -> entry.note
                 }
                 sb.append(
                     rowXml(
@@ -408,14 +539,15 @@ object ExcelExporter {
                             strCell("B$rowIdx", session.title, STYLE_TEXT),
                             strCell("C$rowIdx", session.picCounter, STYLE_TEXT),
                             strCell("D$rowIdx", session.picChecker, STYLE_TEXT),
-                            strCell("E$rowIdx", entry.sku, STYLE_TEXT),
-                            strCell("F$rowIdx", entry.barcode, STYLE_TEXT),
-                            strCell("G$rowIdx", entry.itemName, STYLE_TEXT),
-                            strCell("H$rowIdx", entry.unit, STYLE_TEXT_CENTER),
-                            numCell("I$rowIdx", entry.systemStock, STYLE_NUMBER),
-                            numCell("J$rowIdx", entry.actualStock, STYLE_NUMBER),
-                            formulaCell("K$rowIdx", "J$rowIdx-I$rowIdx", entry.variance, vStyle),
-                            strCell("L$rowIdx", entry.note, STYLE_TEXT)
+                            strCell("E$rowIdx", entry.itemCode, STYLE_TEXT),
+                            strCell("F$rowIdx", entry.description, STYLE_TEXT),
+                            strCell("G$rowIdx", entry.um, STYLE_TEXT_CENTER),
+                            strCell("H$rowIdx", entry.location, STYLE_TEXT),
+                            strCell("I$rowIdx", entry.gudang, STYLE_TEXT),
+                            numCell("J$rowIdx", entry.systemQty, STYLE_NUMBER),
+                            numCell("K$rowIdx", entry.actualQty, STYLE_NUMBER),
+                            formulaCell("L$rowIdx", "K$rowIdx-J$rowIdx", entry.variance, vStyle),
+                            strCell("M$rowIdx", noteWithTag, STYLE_TEXT)
                         )
                     )
                 )
@@ -432,11 +564,11 @@ object ExcelExporter {
     private fun strCell(ref: String, value: String, style: Int): String =
         """<c r="$ref" t="inlineStr" s="$style"><is><t>${escapeXml(value)}</t></is></c>"""
 
-    private fun numCell(ref: String, value: Long, style: Int): String =
-        """<c r="$ref" s="$style"><v>$value</v></c>"""
+    private fun numCell(ref: String, value: Double, style: Int): String =
+        """<c r="$ref" s="$style"><v>${QtyUtils.formatExcelNum(value)}</v></c>"""
 
-    private fun formulaCell(ref: String, formula: String, cachedValue: Long, style: Int): String =
-        """<c r="$ref" s="$style"><f>$formula</f><v>$cachedValue</v></c>"""
+    private fun formulaCell(ref: String, formula: String, cachedValue: Double, style: Int): String =
+        """<c r="$ref" s="$style"><f>$formula</f><v>${QtyUtils.formatExcelNum(cachedValue)}</v></c>"""
 
     private fun colLetter(zeroBasedIndex: Int): String {
         var idx = zeroBasedIndex
@@ -506,7 +638,6 @@ object ExcelExporter {
 </Relationships>"""
     }
 
-    // Style indexes
     private const val STYLE_TEXT = 0
     private const val STYLE_TITLE = 1
     private const val STYLE_SUBTITLE = 2
@@ -558,68 +689,20 @@ object ExcelExporter {
     <xf numFmtId="0" fontId="2" fillId="0" borderId="0" applyFont="1"><alignment vertical="center"/></xf>
     <xf numFmtId="0" fontId="3" fillId="2" borderId="1" applyFont="1" applyFill="1" applyBorder="1"><alignment horizontal="center" vertical="center"/></xf>
     <xf numFmtId="0" fontId="0" fillId="3" borderId="1" applyFill="1" applyBorder="1"><alignment vertical="center"/></xf>
-    <xf numFmtId="3" fontId="0" fillId="0" borderId="1" applyNumberFormat="1" applyBorder="1"><alignment horizontal="right" vertical="center"/></xf>
-    <xf numFmtId="1" fontId="0" fillId="0" borderId="1" applyNumberFormat="1" applyBorder="1"><alignment horizontal="center" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="1" applyBorder="1"><alignment horizontal="right" vertical="center"/></xf>
     <xf numFmtId="0" fontId="0" fillId="0" borderId="1" applyBorder="1"><alignment horizontal="center" vertical="center"/></xf>
-    <xf numFmtId="3" fontId="4" fillId="4" borderId="1" applyFont="1" applyFill="1" applyBorder="1"><alignment horizontal="center" vertical="center"/></xf>
-    <xf numFmtId="3" fontId="5" fillId="5" borderId="1" applyFont="1" applyFill="1" applyBorder="1"><alignment horizontal="center" vertical="center"/></xf>
-    <xf numFmtId="3" fontId="6" fillId="6" borderId="1" applyFont="1" applyFill="1" applyBorder="1"><alignment horizontal="center" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="1" applyBorder="1"><alignment horizontal="center" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="4" fillId="4" borderId="1" applyFont="1" applyFill="1" applyBorder="1"><alignment horizontal="center" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="5" fillId="5" borderId="1" applyFont="1" applyFill="1" applyBorder="1"><alignment horizontal="center" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="6" fillId="6" borderId="1" applyFont="1" applyFill="1" applyBorder="1"><alignment horizontal="center" vertical="center"/></xf>
     <xf numFmtId="0" fontId="1" fillId="7" borderId="1" applyFont="1" applyFill="1" applyBorder="1"><alignment vertical="center"/></xf>
-    <xf numFmtId="3" fontId="1" fillId="7" borderId="1" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1"><alignment horizontal="right" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="1" fillId="7" borderId="1" applyFont="1" applyFill="1" applyBorder="1"><alignment horizontal="right" vertical="center"/></xf>
   </cellXfs>
 </styleSheet>"""
 
     /**
-     * Parses CSV master data lines (supports comma or semicolon separator, optional header row).
-     * Expected column order: SKU, Nama Barang, Barcode, Kategori, Satuan, Lokasi, Stok Sistem
+     * Parses CSV master data lines via [MasterImportParser].
      */
-    fun parseMasterCsv(rawText: String): List<MasterItemDraft> {
-        val lines = rawText.lineSequence()
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .toList()
-        if (lines.isEmpty()) return emptyList()
-
-        val delimiter = if (lines.first().count { it == ';' } > lines.first().count { it == ',' }) ';' else ','
-        val startIndex = if (lines.first().lowercase().contains("sku") || lines.first().lowercase().contains("nama")) 1 else 0
-
-        return lines.drop(startIndex).mapNotNull { line ->
-            val cols = splitCsvLine(line, delimiter).map { it.trim().trim('"') }
-            val sku = cols.getOrNull(0).orEmpty()
-            val name = cols.getOrNull(1).orEmpty()
-            if (sku.isBlank() || name.isBlank()) return@mapNotNull null
-            val barcode = cols.getOrNull(2).orEmpty()
-            val category = cols.getOrNull(3).orEmpty()
-            val unit = cols.getOrNull(4).orEmpty().ifBlank { "Pcs" }
-            val location = cols.getOrNull(5).orEmpty()
-            val stock = cols.getOrNull(6)?.replace(Regex("[^0-9]"), "")?.toLongOrNull() ?: 0L
-            MasterItemDraft(
-                sku = sku,
-                name = name,
-                barcode = barcode,
-                category = category,
-                unit = unit,
-                location = location,
-                systemStock = stock
-            )
-        }
-    }
-
-    private fun splitCsvLine(line: String, delimiter: Char): List<String> {
-        val result = mutableListOf<String>()
-        val current = StringBuilder()
-        var inQuotes = false
-        for (ch in line) {
-            when {
-                ch == '"' -> inQuotes = !inQuotes
-                ch == delimiter && !inQuotes -> {
-                    result.add(current.toString())
-                    current.clear()
-                }
-                else -> current.append(ch)
-            }
-        }
-        result.add(current.toString())
-        return result
-    }
+    fun parseMasterCsv(rawText: String): List<MasterItemDraft> =
+        MasterImportParser.parseMasterCsv(rawText).items
 }

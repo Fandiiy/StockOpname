@@ -11,12 +11,75 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function isOwner(userId) {
-      return isSignedIn() && request.auth.uid == userId;
+    function hasVerifiedEmail() {
+      return isSignedIn() &&
+             request.auth.token.email is string &&
+             request.auth.token.email.size() >= 3 &&
+             request.auth.token.email_verified == true;
+    }
+
+    function userEmail() {
+      return request.auth.token.email.lower();
+    }
+
+    function isValidEmailId(email) {
+      return email is string &&
+             email.size() >= 3 &&
+             email.size() <= 120 &&
+             email.matches('^[a-z0-9_.+\\-]+@[a-z0-9\\-]+(\\.[a-z0-9\\-]+)+$');
     }
 
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isDefaultAdmin() {
+      return hasVerifiedEmail() && userEmail() == 'muhamadirfandi09@gmail.com';
+    }
+
+    function isWorkspaceOwner(workspaceId) {
+      return isDefaultAdmin() && request.auth.uid == workspaceId;
+    }
+
+    function memberDoc(workspaceId) {
+      return /databases/$(database)/documents/users/$(workspaceId)/members/$(userEmail());
+    }
+
+    function isMemberAdmin(workspaceId) {
+      return hasVerifiedEmail() &&
+             exists(memberDoc(workspaceId)) &&
+             get(memberDoc(workspaceId)).data.role == 'ADMIN';
+    }
+
+    function isAdmin(workspaceId) {
+      return isWorkspaceOwner(workspaceId) || isMemberAdmin(workspaceId);
+    }
+
+    function isPic(workspaceId) {
+      return hasVerifiedEmail() &&
+             exists(memberDoc(workspaceId)) &&
+             get(memberDoc(workspaceId)).data.role == 'PIC';
+    }
+
+    function isWorkspaceMember(workspaceId) {
+      return isAdmin(workspaceId) || isPic(workspaceId);
+    }
+
+    function sessionIsDraft(workspaceId, sessionId) {
+      return exists(/databases/$(database)/documents/users/$(workspaceId)/opname_sessions/$(sessionId)) &&
+             get(/databases/$(database)/documents/users/$(workspaceId)/opname_sessions/$(sessionId)).data.status == 'DRAFT';
+    }
+
+    function isSessionCreatorData(data) {
+      return hasVerifiedEmail() &&
+             ('createdByEmail' in data) &&
+             data.createdByEmail is string &&
+             data.createdByEmail == userEmail();
+    }
+
+    function isSessionCreator(workspaceId, sessionId) {
+      return exists(/databases/$(database)/documents/users/$(workspaceId)/opname_sessions/$(sessionId)) &&
+             isSessionCreatorData(get(/databases/$(database)/documents/users/$(workspaceId)/opname_sessions/$(sessionId)).data);
     }
 
     function incoming() {
@@ -31,14 +94,39 @@ service cloud.firestore {
       return ts is timestamp && ts <= request.time;
     }
 
+    function isValidWorkspaceMember(data, emailId) {
+      return data.email == emailId &&
+             isValidEmailId(data.email) &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+             data.role in ['ADMIN', 'PIC'] &&
+             (!('workspaceTitle' in data) || (data.workspaceTitle is string && data.workspaceTitle.size() <= 100)) &&
+             data.addedByUid is string && data.addedByUid.size() >= 1 && data.addedByUid.size() <= 128 &&
+             (!('addedByEmail' in data) || (data.addedByEmail is string && data.addedByEmail.size() <= 120)) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidMemberInvite(data, workspaceId) {
+      return data.workspaceId == workspaceId &&
+             isValidId(workspaceId) &&
+             (!('workspaceTitle' in data) || (data.workspaceTitle is string && data.workspaceTitle.size() <= 100)) &&
+             (!('ownerEmail' in data) || (data.ownerEmail is string && data.ownerEmail.size() <= 120)) &&
+             data.role in ['ADMIN', 'PIC'] &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidQty(val) {
+      return val is number && val >= 0 && val <= 1000000000;
+    }
+
     function isValidMasterItem(data) {
-      return data.sku is string && data.sku.size() >= 1 && data.sku.size() <= 64 &&
-             (!('barcode' in data) || (data.barcode is string && data.barcode.size() <= 64)) &&
-             data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
-             (!('category' in data) || (data.category is string && data.category.size() <= 60)) &&
-             data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 24 &&
+      return data.itemCode is string && data.itemCode.size() >= 1 && data.itemCode.size() <= 64 &&
+             data.description is string && data.description.size() >= 1 && data.description.size() <= 160 &&
+             data.um is string && data.um.size() >= 1 && data.um.size() <= 24 &&
              (!('location' in data) || (data.location is string && data.location.size() <= 60)) &&
-             data.systemStock is int && data.systemStock >= 0 && data.systemStock <= 1000000000 &&
+             (!('gudang' in data) || (data.gudang is string && data.gudang.size() <= 80)) &&
+             isValidQty(data.qty) &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
     }
@@ -56,92 +144,208 @@ service cloud.firestore {
              data.matchedItems is int && data.matchedItems >= 0 && data.matchedItems <= 100000 &&
              data.varianceItems is int && data.varianceItems >= 0 && data.varianceItems <= 100000 &&
              (data.matchedItems + data.varianceItems) == data.totalItems &&
+             (!('createdByRole' in data) || data.createdByRole in ['ADMIN', 'PIC']) &&
+             (!('createdByEmail' in data) || (data.createdByEmail is string && data.createdByEmail.size() <= 120)) &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
     }
 
     function isValidOpnameEntry(data) {
       return isValidId(data.masterItemId) &&
-             data.sku is string && data.sku.size() >= 1 && data.sku.size() <= 64 &&
-             (!('barcode' in data) || (data.barcode is string && data.barcode.size() <= 64)) &&
-             data.itemName is string && data.itemName.size() >= 1 && data.itemName.size() <= 120 &&
-             (!('category' in data) || (data.category is string && data.category.size() <= 60)) &&
-             data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 24 &&
+             data.itemCode is string && data.itemCode.size() >= 1 && data.itemCode.size() <= 64 &&
+             data.description is string && data.description.size() >= 1 && data.description.size() <= 160 &&
+             data.um is string && data.um.size() >= 1 && data.um.size() <= 24 &&
              (!('location' in data) || (data.location is string && data.location.size() <= 60)) &&
-             data.systemStock is int && data.systemStock >= 0 && data.systemStock <= 1000000000 &&
-             data.actualStock is int && data.actualStock >= 0 && data.actualStock <= 1000000000 &&
-             data.variance is int && data.variance == (data.actualStock - data.systemStock) &&
+             (!('gudang' in data) || (data.gudang is string && data.gudang.size() <= 80)) &&
+             isValidQty(data.systemQty) &&
+             isValidQty(data.actualQty) &&
+             data.variance is number &&
+             math.abs(data.variance - (data.actualQty - data.systemQty)) < 0.0001 &&
              (!('note' in data) || (data.note is string && data.note.size() <= 240)) &&
+             (!('unlisted' in data) || (data.unlisted is bool && (!data.unlisted || data.systemQty == 0))) &&
              isValidTimestamp(data.countedAt) &&
              isValidTimestamp(data.updatedAt);
     }
 
-    // 1. Master Data Barang per Pengguna
-    match /users/{userId}/master_items/{itemId} {
-      allow get: if isOwner(userId) && isValidId(itemId);
-      allow list: if isOwner(userId);
+    // -1. Konfigurasi Satu Workspace Utama (Admin Default: muhamadirfandi09@gmail.com)
+    match /app_config/primary_workspace {
+      allow get: if isSignedIn();
+      allow list: if false;
 
-      allow create: if isOwner(userId) &&
+      allow create, update: if isDefaultAdmin() &&
+                               incoming().keys().hasAll(['workspaceId', 'workspaceTitle', 'updatedAt']) &&
+                               incoming().keys().hasOnly(['workspaceId', 'workspaceTitle', 'updatedAt']) &&
+                               incoming().workspaceId == request.auth.uid &&
+                               isValidId(incoming().workspaceId) &&
+                               incoming().workspaceTitle is string &&
+                               incoming().workspaceTitle.size() >= 1 &&
+                               incoming().workspaceTitle.size() <= 100 &&
+                               isValidTimestamp(incoming().updatedAt);
+
+      allow delete: if false;
+    }
+
+    // 0. Indeks Undangan Workspace per Email Pengguna
+    match /member_invites/{email}/workspaces/{workspaceId} {
+      allow get, list: if (hasVerifiedEmail() && email == userEmail()) || isAdmin(workspaceId);
+
+      allow create: if isAdmin(workspaceId) &&
+                       isValidEmailId(email) &&
+                       isValidId(workspaceId) &&
+                       (email != 'muhamadirfandi09@gmail.com' || incoming().role == 'ADMIN') &&
+                       incoming().keys().hasAll(['workspaceId', 'role', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['workspaceId', 'workspaceTitle', 'ownerEmail', 'role', 'createdAt', 'updatedAt']) &&
+                       isValidMemberInvite(incoming(), workspaceId);
+
+      allow update: if isAdmin(workspaceId) &&
+                       isValidEmailId(email) &&
+                       isValidId(workspaceId) &&
+                       (email != 'muhamadirfandi09@gmail.com' || incoming().role == 'ADMIN') &&
+                       isValidMemberInvite(incoming(), workspaceId) &&
+                       incoming().workspaceId == existing().workspaceId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['workspaceTitle', 'ownerEmail', 'role', 'updatedAt']);
+
+      allow delete: if isAdmin(workspaceId) &&
+                       isValidEmailId(email) &&
+                       isValidId(workspaceId) &&
+                       email != 'muhamadirfandi09@gmail.com';
+    }
+
+    // 1. Otoritas Anggota Workspace (Admin & PIC) - Hanya Admin yang dapat mengatur
+    match /users/{workspaceId}/members/{email} {
+      allow get: if isAdmin(workspaceId) || (hasVerifiedEmail() && email == userEmail());
+      allow list: if isAdmin(workspaceId);
+
+      allow create: if isAdmin(workspaceId) &&
+                       isValidEmailId(email) &&
+                       (email != 'muhamadirfandi09@gmail.com' || incoming().role == 'ADMIN') &&
+                       incoming().keys().hasAll(['email', 'displayName', 'role', 'addedByUid', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['email', 'displayName', 'role', 'workspaceTitle', 'addedByUid', 'addedByEmail', 'createdAt', 'updatedAt']) &&
+                       incoming().addedByUid == request.auth.uid &&
+                       isValidWorkspaceMember(incoming(), email);
+
+      allow update: if isAdmin(workspaceId) &&
+                       isValidEmailId(email) &&
+                       (email != 'muhamadirfandi09@gmail.com' || incoming().role == 'ADMIN') &&
+                       isValidWorkspaceMember(incoming(), email) &&
+                       incoming().email == existing().email &&
+                       incoming().addedByUid == existing().addedByUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'workspaceTitle', 'updatedAt']);
+
+      allow delete: if isAdmin(workspaceId) &&
+                       isValidEmailId(email) &&
+                       email != 'muhamadirfandi09@gmail.com';
+    }
+
+    // 2. Master Data Barang (Read: Admin & PIC; Create/Update: Admin; Delete: Default Admin saja)
+    match /users/{workspaceId}/master_items/{itemId} {
+      allow get: if isWorkspaceMember(workspaceId) && isValidId(itemId);
+      allow list: if isWorkspaceMember(workspaceId);
+
+      allow create: if isAdmin(workspaceId) &&
                        isValidId(itemId) &&
-                       incoming().keys().hasAll(['sku', 'name', 'unit', 'systemStock', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['sku', 'barcode', 'name', 'category', 'unit', 'location', 'systemStock', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasAll(['itemCode', 'description', 'um', 'qty', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['itemCode', 'description', 'um', 'location', 'gudang', 'qty', 'createdAt', 'updatedAt']) &&
                        isValidMasterItem(incoming());
 
-      allow update: if isOwner(userId) &&
+      allow update: if isAdmin(workspaceId) &&
                        isValidId(itemId) &&
                        isValidMasterItem(incoming()) &&
                        incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['sku', 'barcode', 'name', 'category', 'unit', 'location', 'systemStock', 'updatedAt']);
+                       incoming().diff(existing()).affectedKeys().hasOnly(['itemCode', 'description', 'um', 'location', 'gudang', 'qty', 'updatedAt']);
 
-      allow delete: if isOwner(userId) && isValidId(itemId);
+      allow delete: if isWorkspaceOwner(workspaceId) && isValidId(itemId);
     }
 
-    // 2. Sesi Stok Opname per Pengguna
-    match /users/{userId}/opname_sessions/{sessionId} {
-      allow get: if isOwner(userId) && isValidId(sessionId);
-      allow list: if isOwner(userId);
+    // 3. Sesi Stok Opname
+    // - Read (get/list): semua anggota workspace (Admin dapat melihat seluruh sesi & download Excel)
+    // - Write/Edit/Input: pembuat sesi (createdByEmail == userEmail()) saat DRAFT.
+    //   - Admin mana pun dapat menyelesaikan sesi DRAFT menjadi SELESAI (menutup sesi PIC / sesi lain / sesi lama).
+    //   - Admin pembuat: edit metadata/summary saat DRAFT & toggle status DRAFT/SELESAI.
+    //   - PIC pembuat: edit metadata/summary, input & hapus baris salah input saat DRAFT, dan selesaikan sesi (DRAFT -> SELESAI).
+    // - Delete: HANYA Admin Default (muhamadirfandi09@gmail.com) yang dapat menghapus sesi opname.
+    match /users/{workspaceId}/opname_sessions/{sessionId} {
+      allow get: if isWorkspaceMember(workspaceId) && isValidId(sessionId);
+      allow list: if isWorkspaceMember(workspaceId);
 
-      allow create: if isOwner(userId) &&
-                       isValidId(sessionId) &&
-                       incoming().keys().hasAll(['sessionDate', 'title', 'picCounter', 'picChecker', 'status', 'totalItems', 'matchedItems', 'varianceItems', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['sessionDate', 'title', 'warehouse', 'picCounter', 'picChecker', 'notes', 'status', 'totalItems', 'matchedItems', 'varianceItems', 'createdAt', 'updatedAt']) &&
-                       isValidOpnameSession(incoming());
+      allow create: if isValidId(sessionId) &&
+                       hasVerifiedEmail() &&
+                       incoming().keys().hasAll(['sessionDate', 'title', 'picCounter', 'picChecker', 'status', 'totalItems', 'matchedItems', 'varianceItems', 'createdByRole', 'createdByEmail', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['sessionDate', 'title', 'warehouse', 'picCounter', 'picChecker', 'notes', 'status', 'totalItems', 'matchedItems', 'varianceItems', 'createdByRole', 'createdByEmail', 'createdAt', 'updatedAt']) &&
+                       isValidOpnameSession(incoming()) &&
+                       incoming().createdByEmail == userEmail() &&
+                       ((isAdmin(workspaceId) && incoming().createdByRole == 'ADMIN') || (
+                         isPic(workspaceId) &&
+                         incoming().createdByRole == 'PIC' &&
+                         incoming().status == 'DRAFT' &&
+                         incoming().totalItems == 0 &&
+                         incoming().matchedItems == 0 &&
+                         incoming().varianceItems == 0
+                       ));
 
-      allow update: if isOwner(userId) &&
-                       isValidId(sessionId) &&
+      allow update: if isValidId(sessionId) &&
                        isValidOpnameSession(incoming()) &&
                        incoming().createdAt == existing().createdAt && (
-                         // Action 1: Edit metadata/counts while DRAFT
-                         (existing().status == 'DRAFT' &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['sessionDate', 'title', 'warehouse', 'picCounter', 'picChecker', 'notes', 'totalItems', 'matchedItems', 'varianceItems', 'updatedAt'])) ||
-                         // Action 2: Transition session status DRAFT <-> SELESAI
-                         (incoming().status != existing().status &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+                         // Any Admin can finish (DRAFT -> SELESAI) any session, including PIC/legacy sessions.
+                         (isAdmin(workspaceId) &&
+                          existing().status == 'DRAFT' &&
+                          incoming().status == 'SELESAI' &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+                         (isSessionCreatorData(existing()) && (
+                           (isAdmin(workspaceId) && (
+                             (existing().status == 'DRAFT' &&
+                              incoming().diff(existing()).affectedKeys().hasOnly(['sessionDate', 'title', 'warehouse', 'picCounter', 'picChecker', 'notes', 'totalItems', 'matchedItems', 'varianceItems', 'updatedAt'])) ||
+                             (incoming().status != existing().status &&
+                              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+                           )) ||
+                           (isPic(workspaceId) &&
+                            existing().status == 'DRAFT' && (
+                              incoming().diff(existing()).affectedKeys().hasOnly(['sessionDate', 'title', 'warehouse', 'picCounter', 'picChecker', 'notes', 'totalItems', 'matchedItems', 'varianceItems', 'updatedAt']) ||
+                              (incoming().status == 'SELESAI' &&
+                               incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+                            ))
+                         ))
                        );
 
-      allow delete: if isOwner(userId) && isValidId(sessionId);
+      allow delete: if isWorkspaceOwner(workspaceId) &&
+                       isValidId(sessionId);
 
-      // 3. Detail Hitungan Stok Aktual dalam Sesi Opname
+      // 4. Detail Hitungan Stok Aktual dalam Sesi Opname
+      // - Read (get/list): semua anggota workspace
+      // - Create/Update: HANYA pembuat sesi saat sesi berstatus DRAFT
+      // - Delete: Admin Default (untuk pembersihan sesi), atau pembuat sesi (Admin/PIC) saat DRAFT
       match /entries/{entryId} {
-        allow get: if isOwner(userId) && isValidId(sessionId) && isValidId(entryId);
-        allow list: if isOwner(userId) && isValidId(sessionId);
+        allow get: if isWorkspaceMember(workspaceId) && isValidId(sessionId) && isValidId(entryId);
+        allow list: if isWorkspaceMember(workspaceId) && isValidId(sessionId);
 
-        allow create: if isOwner(userId) &&
-                         isValidId(sessionId) &&
+        allow create: if isValidId(sessionId) &&
                          isValidId(entryId) &&
-                         incoming().keys().hasAll(['masterItemId', 'sku', 'itemName', 'unit', 'systemStock', 'actualStock', 'variance', 'countedAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['masterItemId', 'sku', 'barcode', 'itemName', 'category', 'unit', 'location', 'systemStock', 'actualStock', 'variance', 'note', 'countedAt', 'updatedAt']) &&
-                         isValidOpnameEntry(incoming());
+                         incoming().keys().hasAll(['masterItemId', 'itemCode', 'description', 'um', 'systemQty', 'actualQty', 'variance', 'countedAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['masterItemId', 'itemCode', 'description', 'um', 'location', 'gudang', 'systemQty', 'actualQty', 'variance', 'note', 'unlisted', 'countedAt', 'updatedAt']) &&
+                         isValidOpnameEntry(incoming()) &&
+                         isWorkspaceMember(workspaceId) &&
+                         isSessionCreator(workspaceId, sessionId) &&
+                         sessionIsDraft(workspaceId, sessionId);
 
-        allow update: if isOwner(userId) &&
-                         isValidId(sessionId) &&
+        allow update: if isValidId(sessionId) &&
                          isValidId(entryId) &&
                          isValidOpnameEntry(incoming()) &&
                          incoming().masterItemId == existing().masterItemId &&
                          incoming().countedAt == existing().countedAt &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['sku', 'barcode', 'itemName', 'category', 'unit', 'location', 'systemStock', 'actualStock', 'variance', 'note', 'updatedAt']);
+                         incoming().diff(existing()).affectedKeys().hasOnly(['itemCode', 'description', 'um', 'location', 'gudang', 'systemQty', 'actualQty', 'variance', 'note', 'unlisted', 'updatedAt']) &&
+                         isWorkspaceMember(workspaceId) &&
+                         isSessionCreator(workspaceId, sessionId) &&
+                         sessionIsDraft(workspaceId, sessionId);
 
-        allow delete: if isOwner(userId) && isValidId(sessionId) && isValidId(entryId);
+        allow delete: if isValidId(sessionId) &&
+                         isValidId(entryId) && (
+                           isWorkspaceOwner(workspaceId) ||
+                           (isWorkspaceMember(workspaceId) &&
+                            isSessionCreator(workspaceId, sessionId) &&
+                            sessionIsDraft(workspaceId, sessionId))
+                         );
       }
     }
   }

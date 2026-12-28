@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.MasterItem
 import com.example.data.MasterItemDraft
 import com.example.data.OpnameSession
+import com.example.data.QtyUtils
 import com.example.data.SessionDraft
 import com.example.ui.theme.MonoNumericLarge
 import com.example.ui.theme.MonoStyle
@@ -248,22 +249,21 @@ fun SessionFormDialog(
 @Composable
 fun MasterItemFormDialog(
     existing: MasterItem? = null,
-    prefilledBarcode: String = "",
-    onScanBarcodeRequested: () -> Unit,
+    prefilledItemCode: String = "",
+    onScanItemCodeRequested: () -> Unit,
     onDismiss: () -> Unit,
     onSave: (MasterItemDraft) -> Unit
 ) {
-    var sku by remember { mutableStateOf(existing?.sku ?: "") }
-    var barcode by remember(prefilledBarcode) {
+    var itemCode by remember(prefilledItemCode) {
         mutableStateOf(
-            if (prefilledBarcode.isNotBlank()) prefilledBarcode else existing?.barcode.orEmpty()
+            if (prefilledItemCode.isNotBlank()) prefilledItemCode else existing?.itemCode.orEmpty()
         )
     }
-    var name by remember { mutableStateOf(existing?.name ?: "") }
-    var category by remember { mutableStateOf(existing?.category ?: "") }
-    var unit by remember { mutableStateOf(existing?.unit?.ifBlank { "Pcs" } ?: "Pcs") }
+    var description by remember { mutableStateOf(existing?.description ?: "") }
+    var um by remember { mutableStateOf(existing?.um?.ifBlank { "Pcs" } ?: "Pcs") }
     var location by remember { mutableStateOf(existing?.location ?: "") }
-    var systemStockText by remember { mutableStateOf((existing?.systemStock ?: 0L).toString()) }
+    var gudang by remember { mutableStateOf(existing?.gudang ?: "") }
+    var qtyText by remember { mutableStateOf(existing?.let { QtyUtils.formatQty(it.qty) } ?: "0") }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
     val quickUnits = remember { listOf("Pcs", "Dus", "Box", "Pack", "Kg", "Liter", "Unit") }
@@ -284,72 +284,73 @@ fun MasterItemFormDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 OutlinedTextField(
-                    value = sku,
-                    onValueChange = { sku = it.take(64); errorMsg = null },
-                    label = { Text("Kode SKU *") },
-                    placeholder = { Text("Contoh: BRG-001") },
+                    value = gudang,
+                    onValueChange = { gudang = it.take(80) },
+                    label = { Text("Warehouse") },
+                    placeholder = { Text("Contoh: DPIL") },
                     singleLine = true,
-                    textStyle = MonoStyle,
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("master_sku_input")
+                        .testTag("master_gudang_input")
                 )
 
                 OutlinedTextField(
-                    value = barcode,
-                    onValueChange = { barcode = it.take(64) },
-                    label = { Text("Barcode / QR Code") },
-                    placeholder = { Text("EAN-13 / Code128 (opsional)") },
+                    value = itemCode,
+                    onValueChange = { itemCode = it.take(64); errorMsg = null },
+                    label = { Text("Item *") },
+                    placeholder = { Text("Contoh: DP-330S-T") },
+                    supportingText = { Text("Otomatis menjadi barcode Code 128") },
                     singleLine = true,
                     textStyle = MonoStyle,
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
                     trailingIcon = {
                         IconButton(
-                            onClick = onScanBarcodeRequested,
+                            onClick = onScanItemCodeRequested,
                             modifier = Modifier.testTag("master_scan_barcode_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.QrCodeScanner,
-                                contentDescription = "Scan barcode",
+                                contentDescription = "Scan barcode Item",
                                 tint = MaterialTheme.colorScheme.primary
                             )
                         }
                     },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("master_barcode_input")
+                        .testTag("master_item_code_input")
+                )
+
+                InlineBarcodePreview(
+                    itemCode = itemCode,
+                    description = description,
+                    um = um,
+                    location = location,
+                    gudang = gudang,
+                    showDetails = false
                 )
 
                 OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it.take(120); errorMsg = null },
-                    label = { Text("Nama Barang *") },
-                    placeholder = { Text("Contoh: Air Mineral 600ml") },
+                    value = description,
+                    onValueChange = { description = it.take(160); errorMsg = null },
+                    label = { Text("Description *") },
+                    placeholder = { Text("Contoh: 330S 50M") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("master_name_input")
+                        .testTag("master_description_input")
                 )
 
                 OutlinedTextField(
-                    value = systemStockText,
-                    onValueChange = { raw ->
-                        systemStockText = raw.filter { it.isDigit() }.take(9)
-                    },
-                    label = { Text("Stok Sistem (Referensi)") },
+                    value = um,
+                    onValueChange = { um = it.take(24) },
+                    label = { Text("U/M") },
+                    placeholder = { Text("Contoh: RL, Pcs, Dus, Box") },
                     singleLine = true,
-                    textStyle = MonoStyle,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("master_stock_input")
-                )
-
-                Text(
-                    text = "Satuan",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                        .testTag("master_um_input")
                 )
                 Row(
                     modifier = Modifier
@@ -359,31 +360,38 @@ fun MasterItemFormDialog(
                 ) {
                     quickUnits.forEach { u ->
                         FilterChip(
-                            selected = unit.equals(u, ignoreCase = true),
-                            onClick = { unit = u },
+                            selected = um.equals(u, ignoreCase = true),
+                            onClick = { um = u },
                             label = { Text(u) }
                         )
                     }
                 }
 
                 OutlinedTextField(
-                    value = category,
-                    onValueChange = { category = it.take(60) },
-                    label = { Text("Kategori") },
-                    placeholder = { Text("Contoh: Minuman, Sparepart") },
+                    value = location,
+                    onValueChange = { location = it.take(60) },
+                    label = { Text("Location") },
+                    placeholder = { Text("Contoh: PFG") },
                     singleLine = true,
-                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
-                    modifier = Modifier.fillMaxWidth()
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("master_location_input")
                 )
 
                 OutlinedTextField(
-                    value = location,
-                    onValueChange = { location = it.take(60) },
-                    label = { Text("Lokasi Rak / Bin") },
-                    placeholder = { Text("Contoh: Rak A-02") },
+                    value = qtyText,
+                    onValueChange = { raw ->
+                        qtyText = QtyUtils.sanitizeDecimalInput(raw)
+                    },
+                    label = { Text("Location On Hand") },
+                    placeholder = { Text("0 (boleh desimal)") },
                     singleLine = true,
-                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
-                    modifier = Modifier.fillMaxWidth()
+                    textStyle = MonoStyle,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("master_qty_input")
                 )
 
                 if (errorMsg != null) {
@@ -398,21 +406,20 @@ fun MasterItemFormDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    val cleanSku = sku.trim()
-                    val cleanName = name.trim()
+                    val cleanCode = itemCode.trim()
+                    val cleanDesc = description.trim()
                     when {
-                        cleanSku.isEmpty() -> errorMsg = "Kode SKU wajib diisi."
-                        cleanName.isEmpty() -> errorMsg = "Nama barang wajib diisi."
+                        cleanCode.isEmpty() -> errorMsg = "Item wajib diisi."
+                        cleanDesc.isEmpty() -> errorMsg = "Description wajib diisi."
                         else -> onSave(
                             MasterItemDraft(
                                 id = existing?.id,
-                                sku = cleanSku,
-                                barcode = barcode.trim(),
-                                name = cleanName,
-                                category = category.trim(),
-                                unit = unit.trim().ifBlank { "Pcs" },
+                                itemCode = cleanCode,
+                                description = cleanDesc,
+                                um = um.trim().ifBlank { "Pcs" },
                                 location = location.trim(),
-                                systemStock = systemStockText.toLongOrNull() ?: 0L
+                                gudang = gudang.trim(),
+                                qty = QtyUtils.parseInputQty(qtyText) ?: 0.0
                             )
                         )
                     }
@@ -432,38 +439,77 @@ fun MasterItemFormDialog(
 
 @Composable
 fun CountInputDialog(
-    sku: String,
-    itemName: String,
-    unit: String,
+    itemCode: String,
+    description: String,
+    um: String,
     location: String,
-    systemStock: Long,
-    initialActual: Long,
+    gudang: String,
+    systemQty: Double,
+    initialActual: Double,
     initialNote: String,
+    showSystemQty: Boolean = true,
+    isUnlisted: Boolean = false,
+    currentStockQty: Double? = null,
+    previousLineCount: Int = 0,
+    totalInputtedQty: Double = 0.0,
+    isNewLine: Boolean = true,
     onDismiss: () -> Unit,
-    onConfirm: (actualStock: Long, note: String) -> Unit
+    onConfirm: (actualQty: Double, note: String) -> Unit
 ) {
-    var qtyText by remember { mutableStateOf(initialActual.toString()) }
+    var qtyText by remember {
+        mutableStateOf(
+            when {
+                !isNewLine -> QtyUtils.formatQty(initialActual)
+                initialActual > 0.0 -> QtyUtils.formatQty(initialActual)
+                else -> ""
+            }
+        )
+    }
     var note by remember { mutableStateOf(initialNote) }
-    val currentQty = qtyText.toLongOrNull() ?: 0L
-    val variance = currentQty - systemStock
+    val currentQty = QtyUtils.parseInputQty(qtyText) ?: 0.0
+    val variance = QtyUtils.computeVariance(currentQty, systemQty)
+    val metaLine = listOfNotNull(
+        gudang.takeIf { it.isNotBlank() }?.let { "Gudang: $it" },
+        location.takeIf { it.isNotBlank() }?.let { "Loc: $it" },
+        um.takeIf { it.isNotBlank() }?.let { "U/M: $it" }
+    ).joinToString("  •  ")
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
-            Column {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = itemCode,
+                        style = MonoStyle,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    if (isNewLine && previousLineCount > 0) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer
+                        ) {
+                            Text(
+                                text = "Baris Baru #${previousLineCount + 1}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
                 Text(
-                    text = sku,
-                    style = MonoStyle,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                Text(
-                    text = itemName,
+                    text = description,
                     style = MaterialTheme.typography.titleLarge,
                     maxLines = 2
                 )
-                if (location.isNotBlank()) {
+                if (metaLine.isNotBlank()) {
                     Text(
-                        text = "Lokasi: $location  •  Satuan: $unit",
+                        text = metaLine,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -472,13 +518,76 @@ fun CountInputDialog(
         },
         text = {
             Column(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                if (isUnlisted) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.tertiaryContainer,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Barang Temuan (belum terdaftar di Master Data)",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                        )
+                    }
+                } else if (showSystemQty) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column {
+                                Text(
+                                    text = "Qty Sistem",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = "${QtyUtils.formatQty(systemQty)} $um",
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                                )
+                            }
+                            VarianceBadge(variance = variance)
+                        }
+                    }
+                } else {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("pic_blind_count_banner")
+                    ) {
+                        Text(
+                            text = "Mode PIC: masukkan hasil hitung fisik aktual saja.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+
+                // Current Stock card (last inputted stock in this session) placed directly above qty input
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    modifier = Modifier.fillMaxWidth()
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("count_dialog_current_stock_card")
                 ) {
                     Row(
                         modifier = Modifier
@@ -487,18 +596,34 @@ fun CountInputDialog(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Stok Sistem",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                text = "Current Stock (Terakhir Diinput)",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
                             )
                             Text(
-                                text = "$systemStock $unit",
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                                text = when {
+                                    isNewLine && previousLineCount > 0 ->
+                                        "$previousLineCount baris sebelumnya • Total: ${QtyUtils.formatQty(totalInputtedQty)} $um"
+                                    isNewLine ->
+                                        "Belum ada input sebelumnya di sesi ini"
+                                    previousLineCount > 1 ->
+                                        "Edit baris ini • Total $previousLineCount baris: ${QtyUtils.formatQty(totalInputtedQty)} $um"
+                                    else ->
+                                        "Nilai stok saat ini pada baris ini"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f)
                             )
                         }
-                        VarianceBadge(variance = variance)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "${QtyUtils.formatQty(currentStockQty ?: 0.0)} $um",
+                            style = MonoNumericLarge.copy(fontSize = MaterialTheme.typography.titleLarge.fontSize),
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.testTag("count_dialog_current_stock_value")
+                        )
                     }
                 }
 
@@ -513,8 +638,8 @@ fun CountInputDialog(
                     ) {
                         IconButton(
                             onClick = {
-                                val next = (currentQty - 1L).coerceAtLeast(0L)
-                                qtyText = next.toString()
+                                val next = QtyUtils.clampQty(currentQty - 1.0)
+                                qtyText = QtyUtils.formatQty(next)
                             },
                             modifier = Modifier.testTag("count_dialog_minus")
                         ) {
@@ -525,12 +650,18 @@ fun CountInputDialog(
                     OutlinedTextField(
                         value = qtyText,
                         onValueChange = { raw ->
-                            qtyText = raw.filter { it.isDigit() }.take(9)
+                            qtyText = QtyUtils.sanitizeDecimalInput(raw)
                         },
-                        label = { Text("Stok Aktual ($unit)") },
+                        label = {
+                            Text(
+                                if (isNewLine && previousLineCount > 0) "Qty Baris Baru ($um)"
+                                else "Qty Aktual ($um)"
+                            )
+                        },
+                        placeholder = { Text("0 (boleh desimal)") },
                         singleLine = true,
                         textStyle = MonoNumericLarge,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         modifier = Modifier
                             .weight(1f)
                             .testTag("count_dialog_qty_input")
@@ -542,8 +673,8 @@ fun CountInputDialog(
                     ) {
                         IconButton(
                             onClick = {
-                                val next = (currentQty + 1L).coerceAtMost(1_000_000_000L)
-                                qtyText = next.toString()
+                                val next = QtyUtils.clampQty(currentQty + 1.0)
+                                qtyText = QtyUtils.formatQty(next)
                             },
                             modifier = Modifier.testTag("count_dialog_plus")
                         ) {
@@ -563,14 +694,19 @@ fun CountInputDialog(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     OutlinedButton(
-                        onClick = { qtyText = (currentQty + 5L).coerceAtMost(1_000_000_000L).toString() }
+                        onClick = { qtyText = QtyUtils.formatQty(QtyUtils.clampQty(currentQty + 0.5)) }
+                    ) { Text("+0.5") }
+                    OutlinedButton(
+                        onClick = { qtyText = QtyUtils.formatQty(QtyUtils.clampQty(currentQty + 5.0)) }
                     ) { Text("+5") }
                     OutlinedButton(
-                        onClick = { qtyText = (currentQty + 10L).coerceAtMost(1_000_000_000L).toString() }
+                        onClick = { qtyText = QtyUtils.formatQty(QtyUtils.clampQty(currentQty + 10.0)) }
                     ) { Text("+10") }
-                    OutlinedButton(
-                        onClick = { qtyText = systemStock.toString() }
-                    ) { Text("= Sistem") }
+                    if (showSystemQty && !isUnlisted) {
+                        OutlinedButton(
+                            onClick = { qtyText = QtyUtils.formatQty(systemQty) }
+                        ) { Text("= Sistem") }
+                    }
                     OutlinedButton(
                         onClick = { qtyText = "0" }
                     ) { Text("0") }
@@ -593,7 +729,7 @@ fun CountInputDialog(
                 onClick = { onConfirm(currentQty, note.trim()) },
                 modifier = Modifier.testTag("count_dialog_save_button")
             ) {
-                Text("Simpan Stok")
+                Text(if (isNewLine && previousLineCount > 0) "Tambah Baris" else "Simpan Stok")
             }
         },
         dismissButton = {

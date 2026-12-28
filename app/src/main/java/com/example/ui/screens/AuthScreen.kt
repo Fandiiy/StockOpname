@@ -62,6 +62,9 @@ import com.example.ui.theme.LocalSemanticColors
 
 @Composable
 fun AuthScreen(
+    initialErrorMessage: String? = null,
+    onClearExternalError: () -> Unit = {},
+    onVerifyingChanged: (Boolean) -> Unit = {},
     onAuthSuccess: () -> Unit
 ) {
     val context = LocalContext.current
@@ -72,7 +75,14 @@ fun AuthScreen(
     var isAutoChecking by remember { mutableStateOf(true) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
+    val displayedError = errorMessage ?: initialErrorMessage
+
     LaunchedEffect(Unit) {
+        if (initialErrorMessage != null) {
+            // Avoid instantly re-attempting auto-login right after a forced rejection/revocation.
+            isAutoChecking = false
+            return@LaunchedEffect
+        }
         attemptAutoSignIn(
             context = context,
             credentialManager = credentialManager,
@@ -83,6 +93,11 @@ fun AuthScreen(
             onUnauthenticated = {
                 isAutoChecking = false
             },
+            onAuthRejected = { msg ->
+                isAutoChecking = false
+                errorMessage = msg
+            },
+            onVerifyingChanged = onVerifyingChanged,
             scope = scope
         )
     }
@@ -210,14 +225,17 @@ fun AuthScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                if (errorMessage != null) {
+                if (displayedError != null) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.errorContainer,
-                        modifier = Modifier.fillMaxWidth()
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("auth_error_banner")
                     ) {
                         Text(
-                            text = errorMessage!!,
+                            text = displayedError,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onErrorContainer,
                             modifier = Modifier.padding(12.dp),
@@ -229,6 +247,7 @@ fun AuthScreen(
                 Button(
                     onClick = {
                         errorMessage = null
+                        onClearExternalError()
                         isLoading = true
                         onGoogleSignInClicked(
                             context = context,
@@ -244,10 +263,11 @@ fun AuthScreen(
                             scope = scope,
                             onAuthCancelled = {
                                 isLoading = false
-                            }
+                            },
+                            onVerifyingChanged = onVerifyingChanged
                         )
                     },
-                    enabled = !isLoading,
+                    enabled = !isLoading && !isAutoChecking,
                     shape = RoundedCornerShape(16.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.primary,
@@ -266,7 +286,7 @@ fun AuthScreen(
                         )
                         Spacer(modifier = Modifier.width(12.dp))
                         Text(
-                            text = if (isAutoChecking && !isLoading) "Memeriksa akun…" else "Menghubungkan…",
+                            text = if (isAutoChecking && !isLoading) "Memeriksa akses akun…" else "Memverifikasi akses…",
                             style = MaterialTheme.typography.labelLarge
                         )
                     } else {
@@ -284,7 +304,7 @@ fun AuthScreen(
                 }
 
                 Text(
-                    text = "Data master & hasil opname tersimpan aman per akun Google Anda.",
+                    text = "Hanya akun Admin Utama atau akun Admin/PIC yang telah didaftarkan Admin yang dapat masuk.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center

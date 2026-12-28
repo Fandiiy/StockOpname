@@ -1,9 +1,9 @@
 package com.example.ui.screens
 
+import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,12 +12,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -25,13 +25,19 @@ import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -41,10 +47,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,72 +62,134 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.ExcelExporter
+import com.example.data.MasterImportParser
 import com.example.data.MasterItem
 import com.example.data.MasterItemDraft
+import com.example.data.QtyUtils
+import com.example.data.SearchMatcher
 import com.example.data.SyncSnapshot
 import com.example.data.UiState
+import com.example.ui.components.BarcodeGeneratorDialog
+import com.example.ui.components.BulkBarcodeDownloadDialog
 import com.example.ui.components.EmptyStatePanel
+import com.example.ui.components.GudangLocationFilterPanel
 import com.example.ui.components.MasterItemFormDialog
 import com.example.ui.components.OfflineBanner
 import com.example.ui.components.SyncStatusBadge
 import com.example.ui.theme.LocalSemanticColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.example.ui.theme.MonoNumericMedium
 import com.example.ui.theme.MonoStyle
+
+private const val MASTER_PAGE_SIZE = 100
 
 @Composable
 fun MasterDataScreen(
     masterItemsState: UiState<SyncSnapshot<List<MasterItem>>>,
+    isDefaultAdmin: Boolean = false,
     isOnline: Boolean,
     pendingWriteCount: Int,
     isSyncing: Boolean,
     onSyncClick: () -> Unit,
     onSaveMasterItem: (MasterItemDraft) -> Unit,
     onDeleteMasterItem: (MasterItem) -> Unit,
-    onImportCsv: (String) -> Unit,
+    onDeleteAllMasterItems: () -> Unit = {},
+    onImportFile: (fileName: String, bytes: ByteArray) -> Unit,
     onMessage: (String) -> Unit,
     showAddDialogExternal: Boolean,
     onDismissAddDialogExternal: () -> Unit,
+    onRetryClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var searchQuery by remember { mutableStateOf("") }
-    var selectedCategory by remember { mutableStateOf<String?>(null) }
+    var selectedGudang by remember { mutableStateOf<String?>(null) }
+    var selectedLocation by remember { mutableStateOf<String?>(null) }
+    var displayLimit by remember { mutableIntStateOf(MASTER_PAGE_SIZE) }
     var editingItem by remember { mutableStateOf<MasterItem?>(null) }
     var deletingItem by remember { mutableStateOf<MasterItem?>(null) }
+    var showDeleteAllConfirm by remember { mutableStateOf(false) }
+    var barcodeItem by remember { mutableStateOf<MasterItem?>(null) }
+    var showFreeformBarcodeDialog by remember { mutableStateOf(false) }
+    var showBulkBarcodeDialog by remember { mutableStateOf(false) }
     var showLocalAddDialog by remember { mutableStateOf(false) }
-    var scannedBarcode by remember { mutableStateOf("") }
+    var scannedItemCode by remember { mutableStateOf("") }
     var showScannerForForm by remember { mutableStateOf(false) }
     var showScannerForSearch by remember { mutableStateOf(false) }
 
-    val csvLauncher = rememberLauncherForActivityResult(
+    val importMimeTypes = remember {
+        arrayOf(
+            ExcelExporter.XLSX_MIME,
+            "application/vnd.ms-excel",
+            "text/csv",
+            "text/comma-separated-values",
+            "text/tab-separated-values",
+            "text/*",
+            "application/octet-stream"
+        )
+    }
+
+    val fileUploadLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            try {
-                val text = context.contentResolver.openInputStream(uri)
-                    ?.bufferedReader(Charsets.UTF_8)
-                    ?.use { it.readText() }
-                    .orEmpty()
-                if (text.isNotBlank()) {
-                    onImportCsv(text)
-                } else {
-                    onMessage("File CSV kosong atau tidak dapat dibaca.")
+            scope.launch {
+                try {
+                    val result = withContext(Dispatchers.IO) {
+                        val fileName = resolveDisplayName(context, uri) ?: "master_data.xlsx"
+                        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        fileName to bytes
+                    }
+                    val bytes = result.second
+                    if (bytes != null && bytes.isNotEmpty()) {
+                        onImportFile(result.first, bytes)
+                    } else {
+                        onMessage("File kosong atau tidak dapat dibaca.")
+                    }
+                } catch (e: Exception) {
+                    onMessage("Gagal membaca file: ${e.localizedMessage ?: "error"}")
                 }
-            } catch (e: Exception) {
-                onMessage("Gagal membaca file CSV: ${e.localizedMessage ?: "error"}")
             }
         }
     }
 
+    val templateSaveLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument(ExcelExporter.XLSX_MIME)
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                try {
+                    val bytes = withContext(Dispatchers.Default) {
+                        MasterImportParser.buildMasterTemplateBytes()
+                    }
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                    }
+                    onMessage("Template tersimpan: ${MasterImportParser.TEMPLATE_FILE_NAME}")
+                } catch (e: Exception) {
+                    onMessage("Gagal menyimpan template: ${e.localizedMessage ?: "error"}")
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(searchQuery, selectedGudang, selectedLocation) {
+        displayLimit = MASTER_PAGE_SIZE
+    }
+
     if (showScannerForForm || showScannerForSearch) {
         BarcodeScannerOverlay(
-            title = if (showScannerForForm) "Scan Barcode Barang" else "Cari dengan Barcode",
-            subtitle = "Arahkan kamera ke label barcode",
+            title = if (showScannerForForm) "Scan Item Code" else "Cari dengan Barcode",
+            subtitle = "Arahkan kamera ke label barcode Item Code",
             showQuickModeToggle = false,
             quickIncrementEnabled = false,
             onCodeDetected = { code ->
                 if (showScannerForForm) {
-                    scannedBarcode = code
+                    scannedItemCode = code
                     showScannerForForm = false
                 } else {
                     searchQuery = code
@@ -149,9 +220,11 @@ fun MasterDataScreen(
                     color = MaterialTheme.colorScheme.onBackground
                 )
                 Text(
-                    text = "Referensi SKU, barcode & stok sistem",
+                    text = "Warehouse, Item, Description, U/M, Location, Location On Hand",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
             SyncStatusBadge(
@@ -176,38 +249,69 @@ fun MasterDataScreen(
                         .padding(24.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = masterItemsState.message,
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodyMedium
-                    )
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            text = masterItemsState.message,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodyMedium,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                        )
+                        Button(
+                            onClick = onRetryClick,
+                            modifier = Modifier.testTag("master_retry_button")
+                        ) {
+                            Text("Coba Lagi")
+                        }
+                    }
                 }
             }
 
             is UiState.Success -> {
                 val allItems = masterItemsState.data.items
                 val pendingIds = masterItemsState.data.pendingDocIds
-                val categories by remember(allItems) {
+                val gudangList by remember(allItems) {
                     derivedStateOf {
-                        allItems.map { it.category.trim() }
+                        allItems.map { it.gudang.trim() }
                             .filter { it.isNotEmpty() }
-                            .distinct()
-                            .sorted()
+                            .distinctBy { it.lowercase() }
+                            .sortedBy { it.lowercase() }
                     }
                 }
-                val filtered by remember(allItems, searchQuery, selectedCategory) {
+                val locationList by remember(allItems, selectedGudang) {
                     derivedStateOf {
-                        val q = searchQuery.trim().lowercase()
+                        allItems
+                            .filter { selectedGudang == null || it.gudang.trim().equals(selectedGudang, ignoreCase = true) }
+                            .map { it.location.trim() }
+                            .filter { it.isNotEmpty() }
+                            .distinctBy { it.lowercase() }
+                            .sortedBy { it.lowercase() }
+                    }
+                }
+                val hasActiveFilter = searchQuery.isNotBlank() || selectedGudang != null || selectedLocation != null
+                val filtered by remember(allItems, searchQuery, selectedGudang, selectedLocation) {
+                    derivedStateOf {
                         allItems.filter { item ->
-                            val matchesCat = selectedCategory == null || item.category.equals(selectedCategory, ignoreCase = true)
-                            val matchesQ = q.isEmpty() ||
-                                item.sku.lowercase().contains(q) ||
-                                item.name.lowercase().contains(q) ||
-                                item.barcode.lowercase().contains(q) ||
-                                item.location.lowercase().contains(q)
-                            matchesCat && matchesQ
+                            val matchesGudang = selectedGudang == null ||
+                                item.gudang.trim().equals(selectedGudang, ignoreCase = true)
+                            val matchesLocation = selectedLocation == null ||
+                                item.location.trim().equals(selectedLocation, ignoreCase = true)
+                            val matchesQ = SearchMatcher.matchesAny(
+                                searchQuery,
+                                item.itemCode,
+                                item.description,
+                                item.location,
+                                item.gudang,
+                                item.um
+                            )
+                            matchesGudang && matchesLocation && matchesQ
                         }
                     }
+                }
+                val visibleItems = remember(filtered, displayLimit) {
+                    if (filtered.size > displayLimit) filtered.take(displayLimit) else filtered
                 }
 
                 LazyColumn(
@@ -224,31 +328,116 @@ fun MasterDataScreen(
                         }
                     }
 
-                    // CSV Import bar + count
+                    // Action bar: count + Upload Excel/CSV + Template Excel + Buat Barcode
                     item {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
                                 text = "${allItems.size} Barang Terdaftar",
                                 style = MaterialTheme.typography.titleSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            OutlinedButton(
-                                onClick = {
-                                    csvLauncher.launch(arrayOf("text/*", "text/csv", "application/vnd.ms-excel"))
-                                },
-                                modifier = Modifier.testTag("master_import_csv_button")
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(
-                                    Icons.Rounded.UploadFile,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
+                                FilledTonalButton(
+                                    onClick = { fileUploadLauncher.launch(importMimeTypes) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("master_import_csv_button")
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.UploadFile,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Upload File", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        templateSaveLauncher.launch(MasterImportParser.TEMPLATE_FILE_NAME)
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("master_download_template_button")
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Download,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Template .xlsx", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = { showFreeformBarcodeDialog = true },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("master_generate_barcode_button")
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.QrCode2,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Buat Barcode", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                if (allItems.isNotEmpty()) {
+                                    FilledTonalButton(
+                                        onClick = { showBulkBarcodeDialog = true },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("master_download_all_barcodes_button")
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Download,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Semua Barcode", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            }
+                            if (isDefaultAdmin && allItems.isNotEmpty()) {
+                                OutlinedButton(
+                                    onClick = { showDeleteAllConfirm = true },
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.6f)),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        contentColor = MaterialTheme.colorScheme.error
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("master_delete_all_button")
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.DeleteSweep,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Hapus Semua Master Barang (${allItems.size})")
+                                }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "Format upload: Warehouse, Item, Description, U/M, Location, Location On Hand. Kolom lain otomatis diabaikan.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                                 )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Impor CSV")
                             }
                         }
                     }
@@ -263,7 +452,7 @@ fun MasterDataScreen(
                                 OutlinedTextField(
                                     value = searchQuery,
                                     onValueChange = { searchQuery = it },
-                                    placeholder = { Text("Cari SKU, barcode, nama…") },
+                                    placeholder = { Text("Cari Item (pakai *), deskripsi, lokasi…") },
                                     singleLine = true,
                                     leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                                     trailingIcon = {
@@ -272,6 +461,11 @@ fun MasterDataScreen(
                                                 Icon(Icons.Rounded.Close, contentDescription = "Hapus filter")
                                             }
                                         }
+                                    },
+                                    supportingText = if (searchQuery.contains('*')) {
+                                        { Text("Pencarian wildcard (*) aktif — mencocokkan karakter berurutan") }
+                                    } else {
+                                        null
                                     },
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier
@@ -298,29 +492,34 @@ fun MasterDataScreen(
                             }
                         }
 
-                        if (categories.isNotEmpty()) {
+                        if (gudangList.isNotEmpty() || locationList.isNotEmpty() || hasActiveFilter) {
                             item {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    FilterChip(
-                                        selected = selectedCategory == null,
-                                        onClick = { selectedCategory = null },
-                                        label = { Text("Semua") }
-                                    )
-                                    categories.forEach { cat ->
-                                        FilterChip(
-                                            selected = selectedCategory == cat,
-                                            onClick = {
-                                                selectedCategory = if (selectedCategory == cat) null else cat
-                                            },
-                                            label = { Text(cat) }
-                                        )
+                                GudangLocationFilterPanel(
+                                    availableGudang = gudangList,
+                                    availableLocations = locationList,
+                                    selectedGudang = selectedGudang,
+                                    selectedLocation = selectedLocation,
+                                    hasActiveFilter = hasActiveFilter,
+                                    filteredCount = filtered.size,
+                                    totalCount = allItems.size,
+                                    tagPrefix = "master",
+                                    onSelectGudang = { newGudang ->
+                                        selectedGudang = newGudang
+                                        if (selectedLocation != null) {
+                                            val stillValid = allItems.any {
+                                                (newGudang == null || it.gudang.trim().equals(newGudang, ignoreCase = true)) &&
+                                                    it.location.trim().equals(selectedLocation, ignoreCase = true)
+                                            }
+                                            if (!stillValid) selectedLocation = null
+                                        }
+                                    },
+                                    onSelectLocation = { selectedLocation = it },
+                                    onResetFilters = {
+                                        searchQuery = ""
+                                        selectedGudang = null
+                                        selectedLocation = null
                                     }
-                                }
+                                )
                             }
                         }
                     }
@@ -329,15 +528,12 @@ fun MasterDataScreen(
                         item {
                             EmptyStatePanel(
                                 title = "Master Data Masih Kosong",
-                                subtitle = "Tambahkan daftar SKU barang secara manual atau impor file CSV dari Excel (kolom: SKU, Nama, Barcode, Kategori, Satuan, Lokasi, Stok).",
-                                primaryLabel = "Tambah Barang Pertama",
-                                onPrimaryClick = {
-                                    scannedBarcode = ""
-                                    showLocalAddDialog = true
-                                },
-                                secondaryLabel = "Impor dari File CSV",
+                                subtitle = "Unduh Template Excel (.xlsx) atau langsung upload file dengan kolom: Warehouse, Item, Description, U/M, Location, Location On Hand.",
+                                primaryLabel = "Upload Excel / CSV",
+                                onPrimaryClick = { fileUploadLauncher.launch(importMimeTypes) },
+                                secondaryLabel = "Unduh Template Excel",
                                 onSecondaryClick = {
-                                    csvLauncher.launch(arrayOf("text/*", "text/csv", "application/vnd.ms-excel"))
+                                    templateSaveLauncher.launch(MasterImportParser.TEMPLATE_FILE_NAME)
                                 }
                             )
                         }
@@ -358,16 +554,32 @@ fun MasterDataScreen(
                             }
                         }
                     } else {
-                        items(filtered, key = { it.id }) { item ->
+                        items(visibleItems, key = { it.id }) { item ->
                             MasterItemCard(
                                 item = item,
+                                isDefaultAdmin = isDefaultAdmin,
                                 isPendingSync = pendingIds.contains(item.id),
+                                onShowBarcode = { barcodeItem = item },
                                 onEdit = {
-                                    scannedBarcode = item.barcode
+                                    scannedItemCode = item.itemCode
                                     editingItem = item
                                 },
                                 onDelete = { deletingItem = item }
                             )
+                        }
+                        if (filtered.size > visibleItems.size) {
+                            item {
+                                val remaining = filtered.size - visibleItems.size
+                                OutlinedButton(
+                                    onClick = { displayLimit += MASTER_PAGE_SIZE },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("master_load_more_button")
+                                ) {
+                                    Text("Tampilkan ${minOf(remaining, MASTER_PAGE_SIZE)} lagi ($remaining tersisa)")
+                                }
+                            }
                         }
                     }
                 }
@@ -378,50 +590,132 @@ fun MasterDataScreen(
     if (showLocalAddDialog || showAddDialogExternal || editingItem != null) {
         MasterItemFormDialog(
             existing = editingItem,
-            prefilledBarcode = scannedBarcode,
-            onScanBarcodeRequested = { showScannerForForm = true },
+            prefilledItemCode = scannedItemCode,
+            onScanItemCodeRequested = { showScannerForForm = true },
             onDismiss = {
                 showLocalAddDialog = false
                 onDismissAddDialogExternal()
                 editingItem = null
-                scannedBarcode = ""
+                scannedItemCode = ""
             },
             onSave = { draft ->
                 onSaveMasterItem(draft)
                 showLocalAddDialog = false
                 onDismissAddDialogExternal()
                 editingItem = null
-                scannedBarcode = ""
+                scannedItemCode = ""
             }
         )
     }
 
-    deletingItem?.let { item ->
-        AlertDialog(
-            onDismissRequest = { deletingItem = null },
-            title = { Text("Hapus Master Barang?") },
-            text = {
-                Text("\"${item.name}\" (${item.sku}) akan dihapus dari Master Data. Riwayat sesi opname yang sudah diinput tetap aman.")
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onDeleteMasterItem(item)
-                        deletingItem = null
-                    }
-                ) { Text("Hapus") }
-            },
-            dismissButton = {
-                TextButton(onClick = { deletingItem = null }) { Text("Batal") }
-            }
+    barcodeItem?.let { item ->
+        BarcodeGeneratorDialog(
+            initialItem = item,
+            onMessage = onMessage,
+            onDismiss = { barcodeItem = null }
         )
+    }
+
+    if (showFreeformBarcodeDialog) {
+        BarcodeGeneratorDialog(
+            initialItem = null,
+            onMessage = onMessage,
+            onSaveToMaster = onSaveMasterItem,
+            onDismiss = { showFreeformBarcodeDialog = false }
+        )
+    }
+
+    if (showBulkBarcodeDialog) {
+        val currentItems = (masterItemsState as? UiState.Success)?.data?.items.orEmpty()
+        val currentFiltered = remember(currentItems, searchQuery, selectedGudang, selectedLocation) {
+            currentItems.filter { item ->
+                val matchesGudang = selectedGudang == null ||
+                    item.gudang.trim().equals(selectedGudang, ignoreCase = true)
+                val matchesLocation = selectedLocation == null ||
+                    item.location.trim().equals(selectedLocation, ignoreCase = true)
+                val matchesQ = SearchMatcher.matchesAny(
+                    searchQuery,
+                    item.itemCode,
+                    item.description,
+                    item.location,
+                    item.gudang,
+                    item.um
+                )
+                matchesGudang && matchesLocation && matchesQ
+            }
+        }
+        BulkBarcodeDownloadDialog(
+            allItems = currentItems,
+            filteredItems = currentFiltered,
+            onMessage = onMessage,
+            onDismiss = { showBulkBarcodeDialog = false }
+        )
+    }
+
+    if (isDefaultAdmin) {
+        deletingItem?.let { item ->
+            AlertDialog(
+                onDismissRequest = { deletingItem = null },
+                title = { Text("Hapus Master Barang?") },
+                text = {
+                    Text("\"${item.description}\" (${item.itemCode}) akan dihapus dari Master Data. Riwayat sesi opname yang sudah diinput tetap aman.")
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            onDeleteMasterItem(item)
+                            deletingItem = null
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError
+                        ),
+                        modifier = Modifier.testTag("confirm_delete_master_item_button")
+                    ) { Text("Hapus") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { deletingItem = null }) { Text("Batal") }
+                }
+            )
+        }
+
+        if (showDeleteAllConfirm) {
+            val itemCount = (masterItemsState as? UiState.Success)?.data?.items?.size ?: 0
+            AlertDialog(
+                onDismissRequest = { showDeleteAllConfirm = false },
+                title = { Text("Hapus Semua Master Barang?") },
+                text = {
+                    Text(
+                        "Seluruh $itemCount item yang terdaftar di Master Data akan dihapus permanen (khusus Admin Default).\n\nAkun pengguna (Admin/PIC) dan riwayat sesi opname yang sudah diinput tetap aman."
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            showDeleteAllConfirm = false
+                            onDeleteAllMasterItems()
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError
+                        ),
+                        modifier = Modifier.testTag("confirm_delete_all_master_button")
+                    ) { Text("Hapus Semua") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showDeleteAllConfirm = false }) { Text("Batal") }
+                }
+            )
+        }
     }
 }
 
 @Composable
 private fun MasterItemCard(
     item: MasterItem,
+    isDefaultAdmin: Boolean,
     isPendingSync: Boolean,
+    onShowBarcode: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -433,119 +727,155 @@ private fun MasterItemCard(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
             .fillMaxWidth()
-            .testTag("master_card_${item.sku}")
+            .testTag("master_card_${item.itemCode}")
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = item.sku,
-                        style = MonoStyle,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    if (item.category.isNotBlank()) {
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant
-                        ) {
-                            Text(
-                                text = item.category,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
-                            )
-                        }
-                    }
-                    if (isPendingSync) {
-                        Icon(
-                            imageVector = Icons.Rounded.CloudUpload,
-                            contentDescription = "Menunggu sinkronisasi",
-                            tint = semantic.warning,
-                            modifier = Modifier.size(14.dp)
-                        )
-                    }
-                }
-                Text(
-                    text = item.name,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    if (item.barcode.isNotBlank()) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         Text(
-                            text = item.barcode,
-                            style = MonoStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            text = item.itemCode,
+                            style = MonoStyle,
+                            color = MaterialTheme.colorScheme.primary
                         )
-                    }
-                    if (item.location.isNotBlank()) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (isPendingSync) {
                             Icon(
-                                Icons.Outlined.LocationOn,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Text(
-                                text = item.location,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                imageVector = Icons.Rounded.CloudUpload,
+                                contentDescription = "Menunggu sinkronisasi",
+                                tint = semantic.warning,
+                                modifier = Modifier.size(14.dp)
                             )
                         }
                     }
+                    Text(
+                        text = item.description,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (item.gudang.isNotBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant
+                            ) {
+                                Text(
+                                    text = item.gudang,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                        if (item.location.isNotBlank()) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    Icons.Outlined.LocationOn,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = item.location,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
                 }
-            }
 
-            Column(horizontalAlignment = Alignment.End) {
                 Surface(
                     shape = RoundedCornerShape(8.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant
                 ) {
                     Text(
-                        text = "${item.systemStock} ${item.unit}",
+                        text = "${QtyUtils.formatQty(item.qty)} ${item.um}",
                         style = MonoNumericMedium.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                     )
                 }
-                Row {
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "U/M: ${item.um}  •  Barcode Code 128",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 8.dp)
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = onShowBarcode,
+                        modifier = Modifier.testTag("master_barcode_${item.itemCode}")
+                    ) {
+                        Icon(
+                            Icons.Rounded.QrCode2,
+                            contentDescription = "Lihat & cetak barcode",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
                     IconButton(
                         onClick = onEdit,
-                        modifier = Modifier.testTag("master_edit_${item.sku}")
+                        modifier = Modifier.testTag("master_edit_${item.itemCode}")
                     ) {
                         Icon(
                             Icons.Outlined.Edit,
                             contentDescription = "Edit barang",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(19.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                     }
-                    IconButton(
-                        onClick = onDelete,
-                        modifier = Modifier.testTag("master_delete_${item.sku}")
-                    ) {
-                        Icon(
-                            Icons.Outlined.DeleteOutline,
-                            contentDescription = "Hapus barang",
-                            tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(19.dp)
-                        )
+                    if (isDefaultAdmin) {
+                        IconButton(
+                            onClick = onDelete,
+                            modifier = Modifier.testTag("master_delete_${item.itemCode}")
+                        ) {
+                            Icon(
+                                Icons.Outlined.DeleteOutline,
+                                contentDescription = "Hapus barang",
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
                 }
             }
         }
     }
 }
+
+private fun resolveDisplayName(context: android.content.Context, uri: android.net.Uri): String? {
+    return try {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+    } catch (_: Exception) {
+        null
+    }
+}
+

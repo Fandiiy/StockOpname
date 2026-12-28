@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -29,6 +31,7 @@ import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FactCheck
+import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -38,21 +41,25 @@ import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -73,22 +80,34 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.MasterItem
 import com.example.data.MasterItemDraft
+import com.example.data.OpnameAggregations
 import com.example.data.OpnameEntry
 import com.example.data.OpnameSession
+import com.example.data.QtyUtils
+import com.example.data.SearchMatcher
 import com.example.data.SessionDraft
 import com.example.data.SessionStatus
 import com.example.data.SyncSnapshot
 import com.example.data.UiState
+import com.example.data.UnlistedItemDraft
 import com.example.ui.components.CountInputDialog
 import com.example.ui.components.DateFormatUtils
 import com.example.ui.components.EmptyStatePanel
+import com.example.ui.components.GudangLocationFilterPanel
 import com.example.ui.components.MasterItemFormDialog
 import com.example.ui.components.OfflineBanner
 import com.example.ui.components.SessionFormDialog
-import com.example.ui.components.VarianceBadge
+import com.example.ui.components.UnlistedItemDialog
 import com.example.ui.theme.LocalSemanticColors
-import com.example.ui.theme.MonoNumericLarge
 import com.example.ui.theme.MonoStyle
+
+private enum class EntryFilterMode(val label: String) {
+    SEMUA("Semua"),
+    SESUAI("Sesuai"),
+    SELISIH("Selisih"),
+    TEMUAN("Temuan"),
+    BELUM_DIHITUNG("Belum Dihitung")
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -96,6 +115,9 @@ fun SessionDetailScreen(
     session: OpnameSession,
     entriesState: UiState<SyncSnapshot<List<OpnameEntry>>>,
     masterItems: List<MasterItem>,
+    currentUserEmail: String,
+    isAdmin: Boolean,
+    isDefaultAdmin: Boolean = false,
     isOnline: Boolean,
     pendingWriteCount: Int,
     onSyncClick: () -> Unit,
@@ -103,53 +125,207 @@ fun SessionDetailScreen(
     onExportExcel: () -> Unit,
     onUpdateSession: (SessionDraft) -> Unit,
     onToggleStatus: () -> Unit,
+    onFinishSession: () -> Unit = {},
     onDeleteSession: () -> Unit,
-    onRecordMasterItem: (MasterItem, Long, String, Boolean) -> Unit,
-    onAdjustEntry: (OpnameEntry, Long, String) -> Unit,
+    onRecordMasterItem: (MasterItem, Double, String, Boolean) -> Unit,
+    onAddUnlistedItem: (UnlistedItemDraft) -> Unit = {},
+    onAdjustEntry: (OpnameEntry, Double, String) -> Unit,
     onDeleteEntry: (OpnameEntry) -> Unit,
     onSaveNewMasterItem: (MasterItemDraft, onSaved: (MasterItem) -> Unit) -> Unit,
     findMasterByCode: (String) -> MasterItem?,
+    findMastersByCode: (String) -> List<MasterItem> = { code -> listOfNotNull(findMasterByCode(code)) },
     modifier: Modifier = Modifier
 ) {
     BackHandler { onBack() }
 
     val semantic = LocalSemanticColors.current
-    val isEditable = session.parsedStatus == SessionStatus.DRAFT
+    val isDraft = session.parsedStatus == SessionStatus.DRAFT
+    val isCreator = session.isCreatedBy(currentUserEmail)
+    val isPicSession = session.isCreatedByPic
+    val readOnlyNotCreator = !isCreator
+    val canEdit = isDraft && isCreator
+    val canFinishSession = isDraft && (isCreator || isAdmin)
+    val canManageSession = isAdmin && isCreator
 
     var searchQuery by remember { mutableStateOf("") }
+    var selectedGudang by remember { mutableStateOf<String?>(null) }
+    var selectedLocation by remember { mutableStateOf<String?>(null) }
+    var entryFilterMode by remember { mutableStateOf(EntryFilterMode.SEMUA) }
     var showMenu by remember { mutableStateOf(false) }
     var showEditSessionDialog by remember { mutableStateOf(false) }
+    var showFinishConfirm by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showMasterPicker by remember { mutableStateOf(false) }
     var showScanner by remember { mutableStateOf(false) }
-    var quickIncrementMode by remember { mutableStateOf(true) }
+    var showScannerForUnlisted by remember { mutableStateOf(false) }
+    var quickIncrementMode by remember { mutableStateOf(false) }
     var lastScanFeedback by remember { mutableStateOf<String?>(null) }
 
     var editingEntry by remember { mutableStateOf<OpnameEntry?>(null) }
+    var deletingEntry by remember { mutableStateOf<OpnameEntry?>(null) }
     var pendingMasterCount by remember { mutableStateOf<MasterItem?>(null) }
+    var duplicateScanMatches by remember { mutableStateOf<Pair<String, List<MasterItem>>?>(null) }
     var unknownScannedCode by remember { mutableStateOf<String?>(null) }
     var showAddMasterForCode by remember { mutableStateOf<String?>(null) }
+    var showUnlistedDialog by remember { mutableStateOf(false) }
+    var unlistedPrefillCode by remember { mutableStateOf("") }
 
     val currentEntries = (entriesState as? UiState.Success)?.data?.items.orEmpty()
     val pendingEntryIds = (entriesState as? UiState.Success)?.data?.pendingDocIds.orEmpty()
-    val filteredEntries by remember(currentEntries, searchQuery) {
+    val entriesByMaster by remember(currentEntries) {
         derivedStateOf {
-            val q = searchQuery.trim().lowercase()
-            if (q.isEmpty()) currentEntries
-            else currentEntries.filter {
-                it.sku.lowercase().contains(q) ||
-                    it.itemName.lowercase().contains(q) ||
-                    it.barcode.lowercase().contains(q) ||
-                    it.location.lowercase().contains(q)
+            currentEntries.groupBy { it.masterItemId.ifBlank { it.id } }
+        }
+    }
+    val itemSummariesByMaster by remember(currentEntries) {
+        derivedStateOf {
+            OpnameAggregations.summarizeMapByItem(currentEntries)
+        }
+    }
+    val lineIndexByEntryId by remember(currentEntries) {
+        derivedStateOf {
+            buildMap {
+                currentEntries
+                    .groupBy { it.masterItemId.ifBlank { it.id } }
+                    .values
+                    .filter { it.size > 1 }
+                    .forEach { group ->
+                        val chronological = group.sortedBy {
+                            it.countedAt?.toDate()?.time ?: it.updatedAt?.toDate()?.time ?: 0L
+                        }
+                        chronological.forEachIndexed { idx, entry ->
+                            put(entry.id, idx + 1)
+                        }
+                    }
+            }
+        }
+    }
+    val filterSourceGudang by remember(currentEntries, masterItems, entryFilterMode) {
+        derivedStateOf {
+            val base = if (entryFilterMode == EntryFilterMode.BELUM_DIHITUNG) {
+                masterItems.map { it.gudang.trim() }
+            } else {
+                currentEntries.map { it.gudang.trim() } + masterItems.map { it.gudang.trim() }
+            }
+            base.filter { it.isNotEmpty() }
+                .distinctBy { it.lowercase() }
+                .sortedBy { it.lowercase() }
+        }
+    }
+    val availableLocations by remember(currentEntries, masterItems, selectedGudang, entryFilterMode) {
+        derivedStateOf {
+            val raw = if (entryFilterMode == EntryFilterMode.BELUM_DIHITUNG) {
+                masterItems
+                    .filter { selectedGudang == null || it.gudang.trim().equals(selectedGudang, ignoreCase = true) }
+                    .map { it.location.trim() }
+            } else {
+                currentEntries
+                    .filter { selectedGudang == null || it.gudang.trim().equals(selectedGudang, ignoreCase = true) }
+                    .map { it.location.trim() } +
+                    masterItems
+                        .filter { selectedGudang == null || it.gudang.trim().equals(selectedGudang, ignoreCase = true) }
+                        .map { it.location.trim() }
+            }
+            raw.filter { it.isNotEmpty() }
+                .distinctBy { it.lowercase() }
+                .sortedBy { it.lowercase() }
+        }
+    }
+    val countedMasterIds by remember(currentEntries) {
+        derivedStateOf {
+            currentEntries.mapNotNull { it.masterItemId.takeIf(String::isNotBlank) }.toSet()
+        }
+    }
+    val uncountedMasterItems by remember(masterItems, countedMasterIds, searchQuery, selectedGudang, selectedLocation) {
+        derivedStateOf {
+            masterItems.filter { item ->
+                item.id !in countedMasterIds &&
+                    (selectedGudang == null || item.gudang.trim().equals(selectedGudang, ignoreCase = true)) &&
+                    (selectedLocation == null || item.location.trim().equals(selectedLocation, ignoreCase = true)) &&
+                    SearchMatcher.matchesAny(
+                        searchQuery,
+                        item.itemCode,
+                        item.description,
+                        item.location,
+                        item.gudang
+                    )
+            }
+        }
+    }
+    val totalUncountedCount by remember(masterItems, countedMasterIds) {
+        derivedStateOf {
+            masterItems.count { it.id !in countedMasterIds }
+        }
+    }
+    val hasActiveFilter = searchQuery.isNotBlank() ||
+        selectedGudang != null ||
+        selectedLocation != null ||
+        entryFilterMode != EntryFilterMode.SEMUA
+    val filteredEntries by remember(
+        currentEntries,
+        itemSummariesByMaster,
+        searchQuery,
+        selectedGudang,
+        selectedLocation,
+        entryFilterMode,
+        isAdmin
+    ) {
+        derivedStateOf {
+            currentEntries.filter { entry ->
+                val matchesGudang = selectedGudang == null ||
+                    entry.gudang.trim().equals(selectedGudang, ignoreCase = true)
+                val matchesLocation = selectedLocation == null ||
+                    entry.location.trim().equals(selectedLocation, ignoreCase = true)
+                val matchesQuery = SearchMatcher.matchesAny(
+                    searchQuery,
+                    entry.itemCode,
+                    entry.description,
+                    entry.location,
+                    entry.gudang
+                )
+                val netVariance = itemSummariesByMaster[entry.masterItemId.ifBlank { entry.id }]?.netVariance
+                    ?: entry.variance
+                val matchesStatus = when {
+                    entryFilterMode == EntryFilterMode.TEMUAN -> entry.unlisted
+                    !isAdmin -> true
+                    entryFilterMode == EntryFilterMode.SESUAI -> !entry.unlisted && QtyUtils.isZero(netVariance)
+                    entryFilterMode == EntryFilterMode.SELISIH -> !entry.unlisted && !QtyUtils.isZero(netVariance)
+                    else -> true
+                }
+                matchesGudang && matchesLocation && matchesQuery && matchesStatus
             }
         }
     }
 
-    val totalCount = currentEntries.size
-    val matchedCount = currentEntries.count { it.variance == 0L }
-    val varianceCount = totalCount - matchedCount
+    val uniqueItemCount = itemSummariesByMaster.size
+    val totalLineCount = currentEntries.size
+    val unlistedCount = itemSummariesByMaster.values.count { it.unlisted }
+    val matchedCount = itemSummariesByMaster.values.count { !it.unlisted && QtyUtils.isZero(it.netVariance) }
+    val varianceCount = itemSummariesByMaster.values.count { !it.unlisted && !QtyUtils.isZero(it.netVariance) }
 
-    if (showScanner) {
+    if (showScannerForUnlisted && canEdit) {
+        BarcodeScannerOverlay(
+            title = "Scan Kode Barang Temuan",
+            subtitle = session.title,
+            showQuickModeToggle = false,
+            quickIncrementEnabled = false,
+            onToggleQuickMode = {},
+            lastScanFeedback = null,
+            isCodeKnown = { true },
+            onCodeDetected = { code ->
+                unlistedPrefillCode = code
+                showScannerForUnlisted = false
+                showUnlistedDialog = true
+            },
+            onClose = {
+                showScannerForUnlisted = false
+                showUnlistedDialog = true
+            }
+        )
+        return
+    }
+
+    if (showScanner && canEdit) {
         BarcodeScannerOverlay(
             title = "Scan Stok Aktual",
             subtitle = session.title,
@@ -157,19 +333,28 @@ fun SessionDetailScreen(
             quickIncrementEnabled = quickIncrementMode,
             onToggleQuickMode = { quickIncrementMode = it },
             lastScanFeedback = lastScanFeedback,
+            isCodeKnown = { code -> findMastersByCode(code).isNotEmpty() },
             onCodeDetected = { code ->
-                val matched = findMasterByCode(code)
-                if (matched == null) {
-                    unknownScannedCode = code
-                    showScanner = false
-                } else if (quickIncrementMode) {
-                    val existing = currentEntries.firstOrNull { it.id == matched.id }
-                    val nextQty = (existing?.actualStock ?: 0L) + 1L
-                    onRecordMasterItem(matched, nextQty, existing?.note.orEmpty(), true)
-                    lastScanFeedback = "${matched.name} → $nextQty ${matched.unit} (+1)"
-                } else {
-                    pendingMasterCount = matched
-                    showScanner = false
+                val matches = findMastersByCode(code)
+                when {
+                    matches.isEmpty() -> {
+                        unknownScannedCode = code
+                        showScanner = false
+                    }
+                    matches.size > 1 -> {
+                        duplicateScanMatches = code to matches
+                        showScanner = false
+                    }
+                    quickIncrementMode -> {
+                        val matched = matches.first()
+                        val prevCount = entriesByMaster[matched.id]?.size ?: 0
+                        onRecordMasterItem(matched, 1.0, "", true)
+                        lastScanFeedback = "Baris baru #${prevCount + 1}: ${matched.description} (1 ${matched.um})"
+                    }
+                    else -> {
+                        pendingMasterCount = matches.first()
+                        showScanner = false
+                    }
                 }
             },
             onClose = {
@@ -215,14 +400,39 @@ fun SessionDetailScreen(
                         ) {
                             Surface(
                                 shape = RoundedCornerShape(6.dp),
-                                color = if (isEditable) semantic.infoContainer else semantic.successContainer
+                                color = if (isDraft) semantic.infoContainer else semantic.successContainer
                             ) {
                                 Text(
                                     text = session.parsedStatus.label.uppercase(),
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = if (isEditable) semantic.info else semantic.success,
+                                    color = if (isDraft) semantic.info else semantic.success,
                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
                                 )
+                            }
+                            if (readOnlyNotCreator) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = semantic.warningContainer
+                                ) {
+                                    Text(
+                                        text = if (isPicSession) "PIC • HANYA LIHAT" else "HANYA LIHAT",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = semantic.warning,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                    )
+                                }
+                            } else if (isPicSession) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = semantic.warningContainer
+                                ) {
+                                    Text(
+                                        text = "PIC",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = semantic.warning,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                    )
+                                }
                             }
                             Text(
                                 text = DateFormatUtils.isoToDisplay(session.sessionDate),
@@ -231,68 +441,90 @@ fun SessionDetailScreen(
                             )
                         }
                     }
-                    IconButton(
-                        onClick = onExportExcel,
-                        modifier = Modifier.testTag("detail_export_excel_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.FileDownload,
-                            contentDescription = "Ekspor Excel",
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                    Box {
+                    if (isAdmin) {
                         IconButton(
-                            onClick = { showMenu = true },
-                            modifier = Modifier.testTag("detail_more_menu")
+                            onClick = onExportExcel,
+                            modifier = Modifier.testTag("detail_export_excel_button")
                         ) {
-                            Icon(Icons.Rounded.MoreVert, contentDescription = "Menu lainnya")
+                            Icon(
+                                imageVector = Icons.Rounded.FileDownload,
+                                contentDescription = "Ekspor Excel",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
                         }
-                        DropdownMenu(
-                            expanded = showMenu,
-                            onDismissRequest = { showMenu = false }
-                        ) {
-                            if (isEditable) {
-                                DropdownMenuItem(
-                                    text = { Text("Edit Info & PIC") },
-                                    leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
-                                    onClick = {
-                                        showMenu = false
-                                        showEditSessionDialog = true
-                                    }
-                                )
+                    }
+                    if (canEdit || canFinishSession || (canManageSession && !isDraft) || isDefaultAdmin) {
+                        Box {
+                            IconButton(
+                                onClick = { showMenu = true },
+                                modifier = Modifier.testTag("detail_more_menu")
+                            ) {
+                                Icon(Icons.Rounded.MoreVert, contentDescription = "Menu lainnya")
                             }
-                            DropdownMenuItem(
-                                text = {
-                                    Text(if (isEditable) "Tandai Selesai" else "Buka Kembali (Draft)")
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        if (isEditable) Icons.Rounded.CheckCircle else Icons.Rounded.LockOpen,
-                                        contentDescription = null
+                            DropdownMenu(
+                                expanded = showMenu,
+                                onDismissRequest = { showMenu = false }
+                            ) {
+                                if (canEdit) {
+                                    DropdownMenuItem(
+                                        text = { Text("Edit Info & PIC") },
+                                        leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
+                                        onClick = {
+                                            showMenu = false
+                                            showEditSessionDialog = true
+                                        }
                                     )
-                                },
-                                onClick = {
-                                    showMenu = false
-                                    onToggleStatus()
                                 }
-                            )
-                            DropdownMenuItem(
-                                text = {
-                                    Text("Hapus Sesi", color = MaterialTheme.colorScheme.error)
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        Icons.Outlined.DeleteOutline,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.error
+                                if (canFinishSession) {
+                                    DropdownMenuItem(
+                                        text = { Text("Selesaikan Sesi") },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Rounded.CheckCircle,
+                                                contentDescription = null,
+                                                tint = semantic.success
+                                            )
+                                        },
+                                        onClick = {
+                                            showMenu = false
+                                            showFinishConfirm = true
+                                        }
                                     )
-                                },
-                                onClick = {
-                                    showMenu = false
-                                    showDeleteConfirm = true
                                 }
-                            )
+                                if (canManageSession && !isDraft) {
+                                    DropdownMenuItem(
+                                        text = { Text("Buka Kembali (Draft)") },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Rounded.LockOpen,
+                                                contentDescription = null
+                                            )
+                                        },
+                                        onClick = {
+                                            showMenu = false
+                                            onToggleStatus()
+                                        }
+                                    )
+                                }
+                                if (isDefaultAdmin) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text("Hapus Sesi", color = MaterialTheme.colorScheme.error)
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Outlined.DeleteOutline,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.error
+                                            )
+                                        },
+                                        onClick = {
+                                            showMenu = false
+                                            showDeleteConfirm = true
+                                        }
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -361,61 +593,216 @@ fun SessionDetailScreen(
                                 )
                             }
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceEvenly
-                            ) {
-                                MiniStat("Total SKU", totalCount.toString(), MaterialTheme.colorScheme.onSurface)
-                                MiniStat("Sesuai", matchedCount.toString(), semantic.success)
-                                MiniStat(
-                                    "Selisih",
-                                    varianceCount.toString(),
-                                    if (varianceCount > 0) semantic.warning else semantic.success
-                                )
+                            if (isAdmin) {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceEvenly
+                                    ) {
+                                        MiniStat("Item Unik", uniqueItemCount.toString(), MaterialTheme.colorScheme.onSurface)
+                                        MiniStat("Sesuai", matchedCount.toString(), semantic.success)
+                                        MiniStat(
+                                            "Selisih",
+                                            varianceCount.toString(),
+                                            if (varianceCount > 0) semantic.warning else semantic.success
+                                        )
+                                    }
+                                    if (totalLineCount > uniqueItemCount || unlistedCount > 0) {
+                                        val noteParts = buildList {
+                                            if (totalLineCount > uniqueItemCount) add("Total $totalLineCount baris input")
+                                            if (unlistedCount > 0) add("$unlistedCount item temuan")
+                                        }
+                                        Text(
+                                            text = noteParts.joinToString(" • "),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (unlistedCount > 0) semantic.warning else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.align(Alignment.CenterHorizontally)
+                                        )
+                                    }
+                                }
+                            } else {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        val label = if (totalLineCount > uniqueItemCount) {
+                                            "$uniqueItemCount Item ($totalLineCount baris)"
+                                        } else {
+                                            "$uniqueItemCount Item"
+                                        }
+                                        MiniStat("Total Dihitung", label, MaterialTheme.colorScheme.primary)
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = semantic.warningContainer
+                                        ) {
+                                            Text(
+                                                text = "Mode PIC • Qty Sistem Disembunyikan",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = semantic.warning,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                    }
+                                    if (unlistedCount > 0) {
+                                        Text(
+                                            text = "Termasuk $unlistedCount barang temuan (belum di Master Data)",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = semantic.warning
+                                        )
+                                    }
+                                }
+                            }
+                            if (canFinishSession) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                FilledTonalButton(
+                                    onClick = { showFinishConfirm = true },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("detail_finish_session_button")
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.CheckCircle,
+                                        contentDescription = null,
+                                        tint = semantic.success,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Selesaikan Sesi Opname")
+                                }
                             }
                         }
                     }
                 }
 
-                // Quick actions row (Pick from Master / Scan)
-                if (isEditable) {
+                // Quick actions row (Pick from Master / Scan / Unlisted) or Read-Only Banner
+                if (canEdit) {
                     item {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Button(
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = {
+                                        lastScanFeedback = null
+                                        showScanner = true
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("detail_scan_barcode_button")
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.QrCodeScanner,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Scan Barcode")
+                                }
+                                FilledTonalButton(
+                                    onClick = { showMasterPicker = true },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("detail_pick_master_button")
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Inventory2,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Pilih Master")
+                                }
+                            }
+                            OutlinedButton(
                                 onClick = {
-                                    lastScanFeedback = null
-                                    showScanner = true
+                                    unlistedPrefillCode = ""
+                                    showUnlistedDialog = true
                                 },
                                 modifier = Modifier
-                                    .weight(1f)
+                                    .fillMaxWidth()
                                     .heightIn(min = 48.dp)
-                                    .testTag("detail_scan_barcode_button")
+                                    .testTag("detail_add_unlisted_button")
                             ) {
                                 Icon(
-                                    Icons.Rounded.QrCodeScanner,
+                                    Icons.Rounded.PlaylistAdd,
                                     contentDescription = null,
+                                    tint = semantic.warning,
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Scan Barcode")
+                                Text("Catat Barang Temuan (Tidak di Master)")
                             }
-                            FilledTonalButton(
-                                onClick = { showMasterPicker = true },
+                        }
+                    }
+                } else if (readOnlyNotCreator) {
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = semantic.warningContainer,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("detail_readonly_banner")
+                        ) {
+                            Column(
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 48.dp)
-                                    .testTag("detail_pick_master_button")
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                Icon(
-                                    Icons.Rounded.Inventory2,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
+                                Text(
+                                    text = if (isAdmin) {
+                                        if (canFinishSession) {
+                                            "Dibuat oleh ${session.creatorLabel} — input/edit hanya oleh pembuat. Admin dapat menyelesaikan sesi & mengunduh Excel."
+                                        } else {
+                                            "Dibuat oleh ${session.creatorLabel} — hanya pembuat yang dapat input/edit. Admin hanya dapat melihat & download Excel."
+                                        }
+                                    } else {
+                                        "Dibuat oleh ${session.creatorLabel} — hanya pembuat sesi yang dapat input atau edit."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                    color = semantic.warning
                                 )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Pilih Master")
+                                if (isAdmin) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.End,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (canFinishSession) {
+                                            TextButton(
+                                                onClick = { showFinishConfirm = true },
+                                                modifier = Modifier.testTag("detail_readonly_finish_button")
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.CheckCircle,
+                                                    contentDescription = null,
+                                                    tint = semantic.success,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text("Selesaikan")
+                                            }
+                                        }
+                                        TextButton(
+                                            onClick = onExportExcel,
+                                            modifier = Modifier.testTag("detail_readonly_export_button")
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.FileDownload,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Excel")
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -434,39 +821,140 @@ fun SessionDetailScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text(
-                                    text = "Sesi selesai & terkunci. Ekspor Excel siap.",
+                                    text = when {
+                                        canManageSession -> "Sesi selesai & terkunci. Ekspor Excel siap."
+                                        isCreator -> "Sesi selesai & terkunci. Tidak dapat diubah lagi."
+                                        else -> "Sesi selesai & terkunci oleh pembuat sesi."
+                                    },
                                     style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
                                     color = semantic.success,
                                     modifier = Modifier.weight(1f)
                                 )
-                                TextButton(onClick = onToggleStatus) {
-                                    Text("Buka Kembali")
+                                if (canManageSession) {
+                                    TextButton(onClick = onToggleStatus) {
+                                        Text("Buka Kembali")
+                                    }
                                 }
                             }
                         }
                     }
                 }
 
-                if (currentEntries.isNotEmpty()) {
+                if (currentEntries.isNotEmpty() || masterItems.isNotEmpty()) {
                     item {
-                        OutlinedTextField(
-                            value = searchQuery,
-                            onValueChange = { searchQuery = it },
-                            placeholder = { Text("Cari item di sesi ini (SKU / nama / rak)…") },
-                            singleLine = true,
-                            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                            trailingIcon = {
-                                if (searchQuery.isNotEmpty()) {
-                                    IconButton(onClick = { searchQuery = "" }) {
-                                        Icon(Icons.Rounded.Close, contentDescription = "Hapus filter")
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                placeholder = { Text("Cari kode (pakai *), nama, lokasi…") },
+                                singleLine = true,
+                                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                                trailingIcon = {
+                                    if (searchQuery.isNotEmpty()) {
+                                        IconButton(onClick = { searchQuery = "" }) {
+                                            Icon(Icons.Rounded.Close, contentDescription = "Hapus filter")
+                                        }
+                                    }
+                                },
+                                supportingText = if (searchQuery.contains('*')) {
+                                    { Text("Pencarian wildcard (*) aktif — mencocokkan karakter berurutan") }
+                                } else {
+                                    null
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("detail_search_input")
+                            )
+
+                            val availableStatusModes = remember(isAdmin, masterItems.isNotEmpty(), unlistedCount) {
+                                buildList {
+                                    add(EntryFilterMode.SEMUA)
+                                    if (isAdmin) {
+                                        add(EntryFilterMode.SESUAI)
+                                        add(EntryFilterMode.SELISIH)
+                                    }
+                                    if (unlistedCount > 0) {
+                                        add(EntryFilterMode.TEMUAN)
+                                    }
+                                    if (masterItems.isNotEmpty()) {
+                                        add(EntryFilterMode.BELUM_DIHITUNG)
                                     }
                                 }
-                            },
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("detail_search_input")
-                        )
+                            }
+                            if (availableStatusModes.size > 1) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    availableStatusModes.forEach { mode ->
+                                        val label = when (mode) {
+                                            EntryFilterMode.BELUM_DIHITUNG -> "Belum Dihitung ($totalUncountedCount)"
+                                            EntryFilterMode.SESUAI -> "Sesuai ($matchedCount)"
+                                            EntryFilterMode.SELISIH -> "Selisih ($varianceCount)"
+                                            EntryFilterMode.TEMUAN -> "Temuan ($unlistedCount)"
+                                            EntryFilterMode.SEMUA -> "Semua"
+                                        }
+                                        FilterChip(
+                                            selected = entryFilterMode == mode,
+                                            onClick = { entryFilterMode = mode },
+                                            label = { Text(label) },
+                                            modifier = Modifier.testTag("detail_status_filter_${mode.name.lowercase()}")
+                                        )
+                                    }
+                                }
+                            }
+
+                            GudangLocationFilterPanel(
+                                availableGudang = filterSourceGudang,
+                                availableLocations = availableLocations,
+                                selectedGudang = selectedGudang,
+                                selectedLocation = selectedLocation,
+                                hasActiveFilter = hasActiveFilter,
+                                filteredCount = if (entryFilterMode == EntryFilterMode.BELUM_DIHITUNG) {
+                                    uncountedMasterItems.size
+                                } else {
+                                    filteredEntries.size
+                                },
+                                totalCount = if (entryFilterMode == EntryFilterMode.BELUM_DIHITUNG) {
+                                    totalUncountedCount
+                                } else {
+                                    currentEntries.size
+                                },
+                                tagPrefix = "detail",
+                                unitLabel = if (entryFilterMode == EntryFilterMode.BELUM_DIHITUNG) "item" else "baris",
+                                onSelectGudang = { newGudang ->
+                                    selectedGudang = newGudang
+                                    if (selectedLocation != null) {
+                                        val pool = if (entryFilterMode == EntryFilterMode.BELUM_DIHITUNG) {
+                                            masterItems.any {
+                                                (newGudang == null || it.gudang.trim().equals(newGudang, ignoreCase = true)) &&
+                                                    it.location.trim().equals(selectedLocation, ignoreCase = true)
+                                            }
+                                        } else {
+                                            (currentEntries.any {
+                                                (newGudang == null || it.gudang.trim().equals(newGudang, ignoreCase = true)) &&
+                                                    it.location.trim().equals(selectedLocation, ignoreCase = true)
+                                            }) || (masterItems.any {
+                                                (newGudang == null || it.gudang.trim().equals(newGudang, ignoreCase = true)) &&
+                                                    it.location.trim().equals(selectedLocation, ignoreCase = true)
+                                            })
+                                        }
+                                        if (!pool) selectedLocation = null
+                                    }
+                                },
+                                onSelectLocation = { selectedLocation = it },
+                                onResetFilters = {
+                                    searchQuery = ""
+                                    selectedGudang = null
+                                    selectedLocation = null
+                                    entryFilterMode = EntryFilterMode.SEMUA
+                                }
+                            )
+                        }
                     }
                 }
 
@@ -496,36 +984,169 @@ fun SessionDetailScreen(
                     }
 
                     is UiState.Success -> {
-                        if (currentEntries.isEmpty()) {
+                        if (entryFilterMode == EntryFilterMode.BELUM_DIHITUNG) {
+                            if (uncountedMasterItems.isEmpty()) {
+                                item {
+                                    Surface(
+                                        shape = MaterialTheme.shapes.medium,
+                                        color = MaterialTheme.colorScheme.surface,
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(20.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            Text(
+                                                text = if (totalUncountedCount == 0) {
+                                                    "Semua item di Master Data sudah dihitung di sesi ini."
+                                                } else {
+                                                    "Tidak ada item belum dihitung yang cocok dengan filter."
+                                                },
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            OutlinedButton(
+                                                onClick = {
+                                                    searchQuery = ""
+                                                    selectedGudang = null
+                                                    selectedLocation = null
+                                                    entryFilterMode = EntryFilterMode.SEMUA
+                                                },
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("detail_uncounted_reset_button")
+                                            ) {
+                                                Text("Kembali ke Semua")
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                items(uncountedMasterItems, key = { "uncounted_${it.id}" }) { master ->
+                                    UncountedMasterCard(
+                                        item = master,
+                                        showSystemQty = isAdmin,
+                                        onStartCount = {
+                                            if (canEdit) pendingMasterCount = master
+                                        }
+                                    )
+                                }
+                            }
+                        } else if (currentEntries.isEmpty()) {
                             item {
-                                EmptyStatePanel(
-                                    title = "Belum Ada Barang Dihitung",
-                                    subtitle = "Pindai barcode barang atau pilih langsung dari master data untuk mulai mengisi stok aktual.",
-                                    primaryLabel = "Scan Barcode Sekarang",
-                                    onPrimaryClick = {
-                                        lastScanFeedback = null
-                                        showScanner = true
-                                    },
-                                    secondaryLabel = "Pilih dari Master Data (${masterItems.size})",
-                                    onSecondaryClick = { showMasterPicker = true }
-                                )
+                                if (canEdit) {
+                                    Column(
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
+                                        EmptyStatePanel(
+                                            title = "Belum Ada Barang Dihitung",
+                                            subtitle = "Pindai barcode barang, pilih dari master data, atau catat barang temuan yang belum ada di master.",
+                                            primaryLabel = "Scan Barcode Sekarang",
+                                            onPrimaryClick = {
+                                                lastScanFeedback = null
+                                                showScanner = true
+                                            },
+                                            secondaryLabel = "Pilih dari Master Data (${masterItems.size})",
+                                            onSecondaryClick = { showMasterPicker = true }
+                                        )
+                                        OutlinedButton(
+                                            onClick = {
+                                                unlistedPrefillCode = ""
+                                                showUnlistedDialog = true
+                                            },
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("empty_state_add_unlisted_button")
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.PlaylistAdd,
+                                                contentDescription = null,
+                                                tint = semantic.warning,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("Catat Barang Temuan")
+                                        }
+                                    }
+                                } else {
+                                    EmptyStatePanel(
+                                        title = "Belum Ada Barang Dihitung",
+                                        subtitle = if (readOnlyNotCreator) {
+                                            if (isAdmin) {
+                                                "Sesi ini dibuat oleh ${session.creatorLabel}. Data hanya dapat dilihat & diunduh Excel setelah pembuat sesi mengisi stok aktual."
+                                            } else {
+                                                "Sesi ini dibuat oleh ${session.creatorLabel}. Hanya pembuat sesi yang dapat mengisi stok aktual."
+                                            }
+                                        } else {
+                                            "Sesi ini sudah selesai tanpa ada item yang dihitung."
+                                        },
+                                        primaryLabel = if (isAdmin) "Download Excel (.xlsx)" else "Kembali",
+                                        onPrimaryClick = if (isAdmin) onExportExcel else onBack
+                                    )
+                                }
+                            }
+                        } else if (filteredEntries.isEmpty()) {
+                            item {
+                                Surface(
+                                    shape = MaterialTheme.shapes.medium,
+                                    color = MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(20.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Text(
+                                            text = "Tidak ada item yang cocok dengan filter status, gudang, location, atau pencarian.",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        OutlinedButton(
+                                            onClick = {
+                                                searchQuery = ""
+                                                selectedGudang = null
+                                                selectedLocation = null
+                                                entryFilterMode = EntryFilterMode.SEMUA
+                                            },
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("detail_empty_reset_filter_button")
+                                        ) {
+                                            Text("Reset Filter")
+                                        }
+                                    }
+                                }
                             }
                         } else {
                             items(filteredEntries, key = { it.id }) { entry ->
+                                val masterKey = entry.masterItemId.ifBlank { entry.id }
                                 EntryCountCard(
                                     entry = entry,
-                                    isEditable = isEditable,
+                                    itemSummary = itemSummariesByMaster[masterKey],
+                                    lineNumber = lineIndexByEntryId[entry.id],
+                                    isAdmin = isAdmin,
+                                    isEditable = canEdit,
+                                    canDelete = canEdit,
                                     isPendingSync = pendingEntryIds.contains(entry.id),
                                     onDecrement = {
-                                        val next = (entry.actualStock - 1L).coerceAtLeast(0L)
+                                        val next = QtyUtils.clampQty(entry.actualQty - 1.0)
                                         onAdjustEntry(entry, next, entry.note)
                                     },
                                     onIncrement = {
-                                        val next = (entry.actualStock + 1L).coerceAtMost(1_000_000_000L)
+                                        val next = QtyUtils.clampQty(entry.actualQty + 1.0)
                                         onAdjustEntry(entry, next, entry.note)
                                     },
                                     onEditDetail = { editingEntry = entry },
-                                    onDelete = { onDeleteEntry(entry) }
+                                    onDelete = { deletingEntry = entry }
                                 )
                             }
                         }
@@ -534,8 +1155,8 @@ fun SessionDetailScreen(
             }
         }
 
-        // Bottom persistent quick bar on draft session
-        if (isEditable && currentEntries.isNotEmpty()) {
+        // Bottom persistent quick bar
+        if (currentEntries.isNotEmpty() && (canEdit || (readOnlyNotCreator && isAdmin))) {
             Surface(
                 color = MaterialTheme.colorScheme.surface,
                 tonalElevation = 6.dp,
@@ -552,29 +1173,45 @@ fun SessionDetailScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    FilledTonalButton(
-                        onClick = onExportExcel,
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("detail_bottom_export_button")
-                    ) {
-                        Icon(Icons.Rounded.FileDownload, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Excel")
-                    }
-                    Button(
-                        onClick = {
-                            lastScanFeedback = null
-                            showScanner = true
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .testTag("detail_bottom_scan_button")
-                    ) {
-                        Icon(Icons.Rounded.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Scan Cepat Berikutnya")
+                    if (canEdit) {
+                        if (isAdmin) {
+                            FilledTonalButton(
+                                onClick = onExportExcel,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("detail_bottom_export_button")
+                            ) {
+                                Icon(Icons.Rounded.FileDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Excel")
+                            }
+                        }
+                        Button(
+                            onClick = {
+                                lastScanFeedback = null
+                                showScanner = true
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("detail_bottom_scan_button")
+                        ) {
+                            Icon(Icons.Rounded.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Scan Cepat Berikutnya")
+                        }
+                    } else {
+                        Button(
+                            onClick = onExportExcel,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("detail_bottom_download_only_button")
+                        ) {
+                            Icon(Icons.Rounded.FileDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Download Excel (.xlsx)")
+                        }
                     }
                 }
             }
@@ -582,20 +1219,26 @@ fun SessionDetailScreen(
     }
 
     // Master Picker Bottom Sheet
-    if (showMasterPicker) {
+    if (showMasterPicker && canEdit) {
         MasterPickerSheet(
             masterItems = masterItems,
-            countedMap = currentEntries.associateBy { it.id },
+            countedEntriesByMaster = entriesByMaster,
+            showSystemQty = isAdmin,
             onSelectItem = { item ->
                 showMasterPicker = false
                 pendingMasterCount = item
+            },
+            onAddUnlistedClick = {
+                showMasterPicker = false
+                unlistedPrefillCode = ""
+                showUnlistedDialog = true
             },
             onDismiss = { showMasterPicker = false }
         )
     }
 
     // Edit session metadata dialog
-    if (showEditSessionDialog) {
+    if (showEditSessionDialog && canEdit) {
         SessionFormDialog(
             existing = session,
             onDismiss = { showEditSessionDialog = false },
@@ -606,21 +1249,97 @@ fun SessionDetailScreen(
         )
     }
 
-    // Confirm delete session
-    if (showDeleteConfirm) {
+    // Confirm finish session (Creator or any Admin while DRAFT)
+    if (showFinishConfirm && canFinishSession) {
+        AlertDialog(
+            onDismissRequest = { showFinishConfirm = false },
+            title = { Text("Selesaikan Sesi Opname?") },
+            text = {
+                val countSummary = if (totalLineCount > uniqueItemCount) {
+                    "$uniqueItemCount item unik ($totalLineCount baris)"
+                } else {
+                    "$uniqueItemCount item"
+                }
+                Text(
+                    when {
+                        isAdmin && isCreator ->
+                            "Sesi \"${session.title}\" dengan $countSummary akan ditandai SELESAI dan dikunci. Sebagai Admin pembuat, Anda masih dapat membukanya kembali jika diperlukan."
+                        isAdmin ->
+                            "Sesi \"${session.title}\" milik ${session.creatorLabel} dengan $countSummary akan ditandai SELESAI dan dikunci atas wewenang Admin. Setelah selesai, sesi ini tidak dapat diubah lagi oleh pembuatnya."
+                        else ->
+                            "Sesi \"${session.title}\" dengan $countSummary akan ditandai SELESAI dan dikunci. Setelah diselesaikan, perhitungan tidak dapat diubah atau dibuka kembali oleh akun PIC."
+                    }
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showFinishConfirm = false
+                        onFinishSession()
+                    },
+                    modifier = Modifier.testTag("confirm_finish_session_button")
+                ) { Text("Selesaikan Sesi") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showFinishConfirm = false }) { Text("Batal") }
+            }
+        )
+    }
+
+    // Confirm delete a single entry row (Creator Admin or PIC while DRAFT)
+    if (canEdit) {
+        deletingEntry?.let { entry ->
+            AlertDialog(
+                onDismissRequest = { deletingEntry = null },
+                title = { Text("Hapus Baris Input?") },
+                text = {
+                    val label = if (entry.unlisted) " [TEMUAN]" else ""
+                    Text(
+                        "Baris \"${entry.description}\" (${entry.itemCode}$label) dengan Qty ${QtyUtils.formatQty(entry.actualQty)} ${entry.um} akan dihapus dari sesi ini."
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            deletingEntry = null
+                            onDeleteEntry(entry)
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError
+                        ),
+                        modifier = Modifier.testTag("confirm_delete_entry_button")
+                    ) { Text("Hapus") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { deletingEntry = null }) { Text("Batal") }
+                }
+            )
+        }
+    }
+
+    // Confirm delete session (Default Admin only — removes session & entries only, keeps accounts & master data)
+    if (showDeleteConfirm && isDefaultAdmin) {
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
             title = { Text("Hapus Sesi Opname?") },
             text = {
-                Text("Sesi \"${session.title}\" beserta ${currentEntries.size} data stok aktual di dalamnya akan dihapus permanen.")
+                Text(
+                    "Sesi \"${session.title}\" beserta ${currentEntries.size} data stok aktual di dalamnya akan dihapus permanen.\n\nAkun pengguna (Admin/PIC), Master Data Barang, dan fitur aplikasi tetap aman & tidak terhapus."
+                )
             },
             confirmButton = {
                 Button(
                     onClick = {
                         showDeleteConfirm = false
                         onDeleteSession()
-                    }
-                ) { Text("Hapus") }
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.testTag("confirm_delete_session_detail_button")
+                ) { Text("Hapus Sesi") }
             },
             dismissButton = {
                 TextButton(onClick = { showDeleteConfirm = false }) { Text("Batal") }
@@ -628,450 +1347,156 @@ fun SessionDetailScreen(
         )
     }
 
-    // Count input dialog from Master item
-    pendingMasterCount?.let { master ->
-        val existing = currentEntries.firstOrNull { it.id == master.id }
-        CountInputDialog(
-            sku = master.sku,
-            itemName = master.name,
-            unit = master.unit,
-            location = master.location,
-            systemStock = master.systemStock,
-            initialActual = existing?.actualStock ?: master.systemStock,
-            initialNote = existing?.note.orEmpty(),
-            onDismiss = { pendingMasterCount = null },
-            onConfirm = { qty, note ->
-                pendingMasterCount = null
-                onRecordMasterItem(master, qty, note, false)
+    // Count input dialog from Master item (always appends a new line)
+    if (canEdit) {
+        pendingMasterCount?.let { master ->
+            val previousLines = entriesByMaster[master.id].orEmpty()
+            val latestEntry = previousLines.maxByOrNull {
+                it.updatedAt?.toDate()?.time ?: it.countedAt?.toDate()?.time ?: 0L
             }
-        )
-    }
+            CountInputDialog(
+                itemCode = master.itemCode,
+                description = master.description,
+                um = master.um,
+                location = master.location,
+                gudang = master.gudang,
+                systemQty = master.qty,
+                initialActual = 0.0,
+                initialNote = "",
+                showSystemQty = isAdmin,
+                currentStockQty = latestEntry?.actualQty,
+                previousLineCount = previousLines.size,
+                totalInputtedQty = QtyUtils.roundQty(previousLines.sumOf { it.actualQty }),
+                isNewLine = true,
+                onDismiss = { pendingMasterCount = null },
+                onConfirm = { qty, note ->
+                    pendingMasterCount = null
+                    onRecordMasterItem(master, qty, note, false)
+                }
+            )
+        }
 
-    // Count input dialog for existing entry
-    editingEntry?.let { entry ->
-        CountInputDialog(
-            sku = entry.sku,
-            itemName = entry.itemName,
-            unit = entry.unit,
-            location = entry.location,
-            systemStock = entry.systemStock,
-            initialActual = entry.actualStock,
-            initialNote = entry.note,
-            onDismiss = { editingEntry = null },
-            onConfirm = { qty, note ->
-                editingEntry = null
-                onAdjustEntry(entry, qty, note)
-            }
-        )
+        // Count input dialog for editing a specific existing line
+        editingEntry?.let { entry ->
+            val masterKey = entry.masterItemId.ifBlank { entry.id }
+            val sameItemLines = entriesByMaster[masterKey].orEmpty()
+            CountInputDialog(
+                itemCode = entry.itemCode,
+                description = entry.description,
+                um = entry.um,
+                location = entry.location,
+                gudang = entry.gudang,
+                systemQty = entry.systemQty,
+                initialActual = entry.actualQty,
+                initialNote = entry.note,
+                showSystemQty = isAdmin,
+                currentStockQty = entry.actualQty,
+                previousLineCount = sameItemLines.size,
+                totalInputtedQty = QtyUtils.roundQty(sameItemLines.sumOf { it.actualQty }),
+                isNewLine = false,
+                isUnlisted = entry.unlisted,
+                onDismiss = { editingEntry = null },
+                onConfirm = { qty, note ->
+                    editingEntry = null
+                    onAdjustEntry(entry, qty, note)
+                }
+            )
+        }
+
+        // Unlisted item (Barang Temuan) input dialog
+        if (showUnlistedDialog) {
+            UnlistedItemDialog(
+                prefilledItemCode = unlistedPrefillCode,
+                prefilledGudang = selectedGudang ?: session.warehouse,
+                prefilledLocation = selectedLocation.orEmpty(),
+                onScanCodeRequested = {
+                    showUnlistedDialog = false
+                    showScannerForUnlisted = true
+                },
+                onDismiss = { showUnlistedDialog = false },
+                onConfirm = { draft ->
+                    showUnlistedDialog = false
+                    unlistedPrefillCode = ""
+                    onAddUnlistedItem(draft)
+                }
+            )
+        }
     }
 
     // Unknown barcode prompt
     unknownScannedCode?.let { code ->
         AlertDialog(
             onDismissRequest = { unknownScannedCode = null },
-            title = { Text("Barcode Belum Terdaftar") },
+            title = { Text("Item Code Belum Terdaftar") },
             text = {
-                Text("Kode \"$code\" belum ada di Master Data. Ingin menambahkan barang ini ke Master Data sekarang?")
+                Text(
+                    if (canManageSession) {
+                        "Kode \"$code\" belum ada di Master Data. Anda dapat mencatatnya sebagai Barang Temuan atau langsung menambahkannya ke Master Data."
+                    } else {
+                        "Kode \"$code\" belum ada di Master Data. Anda dapat mencatatnya sebagai Barang Temuan di sesi ini."
+                    }
+                )
             },
             confirmButton = {
                 Button(
                     onClick = {
                         unknownScannedCode = null
-                        showAddMasterForCode = code
-                    }
-                ) { Text("Tambah ke Master") }
+                        unlistedPrefillCode = code
+                        showUnlistedDialog = true
+                    },
+                    modifier = Modifier.testTag("unknown_code_add_unlisted_button")
+                ) { Text("Catat Temuan") }
             },
             dismissButton = {
-                TextButton(onClick = { unknownScannedCode = null }) { Text("Tutup") }
-            }
-        )
-    }
-
-    // Quick add master item when scanned barcode isn't found
-    showAddMasterForCode?.let { prefillCode ->
-        MasterItemFormDialog(
-            prefilledBarcode = prefillCode,
-            onScanBarcodeRequested = {
-                showAddMasterForCode = null
-                showScanner = true
-            },
-            onDismiss = { showAddMasterForCode = null },
-            onSave = { draft ->
-                showAddMasterForCode = null
-                onSaveNewMasterItem(draft) { createdMaster ->
-                    pendingMasterCount = createdMaster
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (canManageSession) {
+                        TextButton(
+                            onClick = {
+                                unknownScannedCode = null
+                                showAddMasterForCode = code
+                            },
+                            modifier = Modifier.testTag("unknown_code_add_master_button")
+                        ) { Text("Tambah Master") }
+                    }
+                    TextButton(onClick = { unknownScannedCode = null }) { Text("Tutup") }
                 }
             }
         )
     }
-}
 
-@Composable
-private fun EntryCountCard(
-    entry: OpnameEntry,
-    isEditable: Boolean,
-    isPendingSync: Boolean,
-    onDecrement: () -> Unit,
-    onIncrement: () -> Unit,
-    onEditDetail: () -> Unit,
-    onDelete: () -> Unit
-) {
-    val semantic = LocalSemanticColors.current
-
-    Surface(
-        shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("entry_card_${entry.sku}")
-    ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.Top,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = entry.sku,
-                            style = MonoStyle,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        if (entry.location.isNotBlank()) {
-                            Text(
-                                text = "• ${entry.location}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        if (isPendingSync) {
-                            Icon(
-                                imageVector = Icons.Rounded.CloudUpload,
-                                contentDescription = "Menunggu sinkronisasi",
-                                tint = semantic.warning,
-                                modifier = Modifier.size(14.dp)
-                            )
-                        }
-                    }
-                    Text(
-                        text = entry.itemName,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    if (entry.note.isNotBlank()) {
-                        Text(
-                            text = "Catatan: ${entry.note}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2
-                        )
-                    }
-                }
-                VarianceBadge(variance = entry.variance)
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column {
-                    Text(
-                        text = "Sistem: ${entry.systemStock} ${entry.unit}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    if (isEditable) {
-                        Text(
-                            text = "Ketuk angka untuk edit detail",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    if (isEditable) {
-                        IconButton(
-                            onClick = onDelete,
-                            modifier = Modifier.testTag("entry_delete_${entry.sku}")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.DeleteOutline,
-                                contentDescription = "Hapus item",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surfaceVariant
-                        ) {
-                            IconButton(
-                                onClick = onDecrement,
-                                modifier = Modifier.testTag("entry_minus_${entry.sku}")
-                            ) {
-                                Icon(
-                                    Icons.Rounded.Remove,
-                                    contentDescription = "Kurangi stok",
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
-                    }
-
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable(enabled = isEditable, onClick = onEditDetail)
-                            .testTag("entry_qty_box_${entry.sku}")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.Bottom,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Text(
-                                text = entry.actualStock.toString(),
-                                style = MonoNumericLarge.copy(fontSize = MaterialTheme.typography.titleLarge.fontSize),
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                            Text(
-                                text = entry.unit,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
-                            )
-                        }
-                    }
-
-                    if (isEditable) {
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primaryContainer
-                        ) {
-                            IconButton(
-                                onClick = onIncrement,
-                                modifier = Modifier.testTag("entry_plus_${entry.sku}")
-                            ) {
-                                Icon(
-                                    Icons.Rounded.Add,
-                                    contentDescription = "Tambah stok",
-                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun MasterPickerSheet(
-    masterItems: List<MasterItem>,
-    countedMap: Map<String, OpnameEntry>,
-    onSelectItem: (MasterItem) -> Unit,
-    onDismiss: () -> Unit
-) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var query by remember { mutableStateOf("") }
-    val semantic = LocalSemanticColors.current
-
-    val filtered by remember(masterItems, query) {
-        derivedStateOf {
-            val q = query.trim().lowercase()
-            if (q.isEmpty()) masterItems
-            else masterItems.filter {
-                it.sku.lowercase().contains(q) ||
-                    it.name.lowercase().contains(q) ||
-                    it.barcode.lowercase().contains(q) ||
-                    it.location.lowercase().contains(q)
-            }
-        }
-    }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 520.dp)
-                .padding(horizontal = 16.dp)
-        ) {
-            Text(
-                text = "Pilih dari Master Data",
-                style = MaterialTheme.typography.titleLarge
-            )
-            Text(
-                text = "Pilih barang untuk menginput stok aktual ke sesi ini.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Spacer(modifier = Modifier.height(10.dp))
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                placeholder = { Text("Cari SKU, barcode, atau nama barang…") },
-                singleLine = true,
-                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("master_picker_search")
-            )
-            Spacer(modifier = Modifier.height(10.dp))
-
-            if (masterItems.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 32.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "Master Data masih kosong. Tambahkan barang dulu di tab Master Data.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            } else {
-                LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(bottom = 24.dp)
-                ) {
-                    items(filtered, key = { it.id }) { item ->
-                        val counted = countedMap[item.id]
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(
-                                1.dp,
-                                if (counted != null) semantic.success.copy(alpha = 0.45f)
-                                else MaterialTheme.colorScheme.outlineVariant
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable { onSelectItem(item) }
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "${item.sku}  ${if (item.location.isNotBlank()) "• ${item.location}" else ""}",
-                                        style = MonoStyle,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                    Text(
-                                        text = item.name,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = "Stok sistem: ${item.systemStock} ${item.unit}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                if (counted != null) {
-                                    Surface(
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = semantic.successContainer
-                                    ) {
-                                        Text(
-                                            text = "Aktual: ${counted.actualStock}",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                            color = semantic.success,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun InfoLine(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
-    value: String,
-    modifier: Modifier = Modifier
-) {
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(13.dp)
-            )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+    // Disambiguation dialog when a scanned Item Code exists in multiple Gudang/Locations
+    if (canEdit) {
+        duplicateScanMatches?.let { (code, matches) ->
+            DuplicateCodePickerDialog(
+                scannedCode = code,
+                matches = matches,
+                showSystemQty = isAdmin,
+                onSelect = { chosen ->
+                    duplicateScanMatches = null
+                    pendingMasterCount = chosen
+                },
+                onDismiss = { duplicateScanMatches = null }
             )
         }
-        Text(
-            text = value,
-            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
     }
-}
 
-@Composable
-private fun MiniStat(
-    label: String,
-    value: String,
-    color: androidx.compose.ui.graphics.Color
-) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(
-            text = value,
-            style = MonoNumericLarge.copy(fontSize = MaterialTheme.typography.titleLarge.fontSize),
-            color = color
-        )
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+    // Quick add master item when scanned barcode isn't found (Admin on non-PIC session only)
+    if (canManageSession) {
+        showAddMasterForCode?.let { prefillCode ->
+            MasterItemFormDialog(
+                prefilledItemCode = prefillCode,
+                onScanItemCodeRequested = {
+                    showAddMasterForCode = null
+                    showScanner = true
+                },
+                onDismiss = { showAddMasterForCode = null },
+                onSave = { draft ->
+                    showAddMasterForCode = null
+                    onSaveNewMasterItem(draft) { createdMaster ->
+                        pendingMasterCount = createdMaster
+                    }
+                }
+            )
+        }
     }
 }

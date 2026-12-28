@@ -1,37 +1,132 @@
 {
   "entities": {
-    "MasterItem": {
-      "title": "MasterItem",
-      "description": "Data master barang referensi untuk proses stok opname",
+    "PrimaryWorkspaceConfig": {
+      "title": "PrimaryWorkspaceConfig",
+      "description": "Penunjuk satu workspace utama milik admin default (muhamadirfandi09@gmail.com) agar seluruh akun Admin dan PIC terhubung ke satu workspace yang sama.",
       "type": "object",
       "properties": {
-        "sku": {
+        "workspaceId": {
           "type": "string",
-          "description": "Kode SKU barang unik per gudang (1-64 karakter)"
+          "description": "UID admin default pemilik workspace tunggal"
         },
-        "barcode": {
+        "workspaceTitle": {
           "type": "string",
-          "description": "Kode barcode EAN/UPC/Code128/QR opsional (maks 64 karakter)"
+          "description": "Nama label workspace gudang (1-100 karakter)"
         },
-        "name": {
+        "updatedAt": {
           "type": "string",
-          "description": "Nama barang (1-120 karakter)"
+          "format": "date-time",
+          "description": "Waktu pembaruan konfigurasi (wajib FieldValue.serverTimestamp())"
+        }
+      },
+      "required": ["workspaceId", "workspaceTitle", "updatedAt"]
+    },
+    "WorkspaceMember": {
+      "title": "WorkspaceMember",
+      "description": "Daftar otoritas akun Admin dan PIC dalam satu workspace gudang (ID dokumen = email Google lowercase).",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "description": "Email Google lowercase pengguna (3-120 karakter)"
         },
-        "category": {
+        "displayName": {
           "type": "string",
-          "description": "Kategori barang opsional (maks 60 karakter)"
+          "description": "Nama atau keterangan akun PIC/Admin (1-80 karakter)"
         },
-        "unit": {
+        "role": {
           "type": "string",
-          "description": "Satuan barang seperti Pcs, Dus, Box, Kg (1-24 karakter)"
+          "enum": ["ADMIN", "PIC"],
+          "description": "Tingkat otoritas akun: ADMIN (akses penuh) atau PIC (hanya opname tanpa qty sistem)"
+        },
+        "workspaceTitle": {
+          "type": "string",
+          "description": "Nama label workspace gudang (maks 100 karakter)"
+        },
+        "addedByUid": {
+          "type": "string",
+          "description": "UID Admin yang menambahkan/mengatur anggota"
+        },
+        "addedByEmail": {
+          "type": "string",
+          "description": "Email Admin yang menambahkan/mengatur anggota"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu penambahan anggota (wajib FieldValue.serverTimestamp())"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu perubahan otoritas terakhir (wajib FieldValue.serverTimestamp())"
+        }
+      },
+      "required": ["email", "displayName", "role", "addedByUid", "createdAt", "updatedAt"]
+    },
+    "MemberInvite": {
+      "title": "MemberInvite",
+      "description": "Indeks undangan workspace per email pengguna agar akun PIC/Admin otomatis menemukan workspace tanpa collectionGroup index.",
+      "type": "object",
+      "properties": {
+        "workspaceId": {
+          "type": "string",
+          "description": "UID pemilik workspace gudang"
+        },
+        "workspaceTitle": {
+          "type": "string",
+          "description": "Nama label workspace gudang (maks 100 karakter)"
+        },
+        "ownerEmail": {
+          "type": "string",
+          "description": "Email pemilik workspace (Admin Utama)"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["ADMIN", "PIC"],
+          "description": "Tingkat otoritas pada workspace ini"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu pembuatan undangan (wajib FieldValue.serverTimestamp())"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu perubahan undangan terakhir (wajib FieldValue.serverTimestamp())"
+        }
+      },
+      "required": ["workspaceId", "role", "createdAt", "updatedAt"]
+    },
+    "MasterItem": {
+      "title": "MasterItem",
+      "description": "Data master barang referensi untuk proses stok opname. Barcode diturunkan otomatis dari itemCode.",
+      "type": "object",
+      "properties": {
+        "itemCode": {
+          "type": "string",
+          "description": "Kode barang unik sekaligus sumber barcode Code 128 (1-64 karakter)"
+        },
+        "description": {
+          "type": "string",
+          "description": "Deskripsi / nama barang (1-160 karakter)"
+        },
+        "um": {
+          "type": "string",
+          "description": "Unit of Measure / Satuan barang seperti Pcs, Dus, Box, Kg (1-24 karakter)"
         },
         "location": {
           "type": "string",
           "description": "Lokasi rak/bin opsional (maks 60 karakter)"
         },
-        "systemStock": {
-          "type": "integer",
-          "description": "Stok tercatat di sistem sebagai pembanding"
+        "gudang": {
+          "type": "string",
+          "description": "Nama gudang penyimpanan opsional (maks 80 karakter)"
+        },
+        "qty": {
+          "type": "number",
+          "description": "Jumlah stok sistem / referensi (mendukung angka desimal)"
         },
         "createdAt": {
           "type": "string",
@@ -44,7 +139,7 @@
           "description": "Waktu perubahan terakhir (wajib FieldValue.serverTimestamp())"
         }
       },
-      "required": ["sku", "name", "unit", "systemStock", "createdAt", "updatedAt"]
+      "required": ["itemCode", "description", "um", "qty", "createdAt", "updatedAt"]
     },
     "OpnameSession": {
       "title": "OpnameSession",
@@ -92,6 +187,15 @@
           "type": "integer",
           "description": "Total item yang memiliki selisih"
         },
+        "createdByRole": {
+          "type": "string",
+          "enum": ["ADMIN", "PIC"],
+          "description": "Peran pembuat sesi opname (ADMIN atau PIC) untuk mengatur hak edit sesi"
+        },
+        "createdByEmail": {
+          "type": "string",
+          "description": "Email Google lowercase pembuat sesi opname (maks 120 karakter)"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -112,6 +216,8 @@
         "totalItems",
         "matchedItems",
         "varianceItems",
+        "createdByRole",
+        "createdByEmail",
         "createdAt",
         "updatedAt"
       ]
@@ -125,45 +231,45 @@
           "type": "string",
           "description": "Referensi ID dokumen MasterItem"
         },
-        "sku": {
+        "itemCode": {
           "type": "string",
-          "description": "SKU barang (1-64 karakter)"
+          "description": "Item Code sekaligus nilai barcode (1-64 karakter)"
         },
-        "barcode": {
+        "description": {
           "type": "string",
-          "description": "Barcode barang opsional (maks 64 karakter)"
+          "description": "Deskripsi / nama barang (1-160 karakter)"
         },
-        "itemName": {
+        "um": {
           "type": "string",
-          "description": "Nama barang (1-120 karakter)"
-        },
-        "category": {
-          "type": "string",
-          "description": "Kategori barang opsional (maks 60 karakter)"
-        },
-        "unit": {
-          "type": "string",
-          "description": "Satuan barang (1-24 karakter)"
+          "description": "Satuan U/M barang (1-24 karakter)"
         },
         "location": {
           "type": "string",
           "description": "Lokasi rak barang opsional (maks 60 karakter)"
         },
-        "systemStock": {
-          "type": "integer",
-          "description": "Stok sistem referensi"
+        "gudang": {
+          "type": "string",
+          "description": "Gudang penyimpanan barang opsional (maks 80 karakter)"
         },
-        "actualStock": {
-          "type": "integer",
-          "description": "Stok aktual hasil hitung fisik"
+        "systemQty": {
+          "type": "number",
+          "description": "Qty sistem referensi (mendukung desimal; 0 untuk barang temuan)"
+        },
+        "actualQty": {
+          "type": "number",
+          "description": "Qty aktual hasil hitung fisik (mendukung desimal)"
         },
         "variance": {
-          "type": "integer",
-          "description": "Selisih = actualStock - systemStock"
+          "type": "number",
+          "description": "Selisih = actualQty - systemQty (mendukung desimal)"
         },
         "note": {
           "type": "string",
           "description": "Catatan kondisi fisik barang opsional (maks 240 karakter)"
+        },
+        "unlisted": {
+          "type": "boolean",
+          "description": "Penanda barang temuan yang belum terdaftar di Master Data (opsional, default false)"
         },
         "countedAt": {
           "type": "string",
@@ -178,11 +284,11 @@
       },
       "required": [
         "masterItemId",
-        "sku",
-        "itemName",
-        "unit",
-        "systemStock",
-        "actualStock",
+        "itemCode",
+        "description",
+        "um",
+        "systemQty",
+        "actualQty",
         "variance",
         "countedAt",
         "updatedAt"
@@ -190,15 +296,27 @@
     }
   },
   "firestore": {
-    "/users/{userId}/master_items/{itemId}": {
+    "/app_config/primary_workspace": {
+      "schema": { "$ref": "#/entities/PrimaryWorkspaceConfig" },
+      "description": "Konfigurasi penunjuk satu workspace tunggal milik admin default"
+    },
+    "/users/{workspaceId}/members/{email}": {
+      "schema": { "$ref": "#/entities/WorkspaceMember" },
+      "description": "Daftar otoritas akun Admin dan PIC yang dikelola oleh Admin workspace"
+    },
+    "/member_invites/{email}/workspaces/{workspaceId}": {
+      "schema": { "$ref": "#/entities/MemberInvite" },
+      "description": "Daftar workspace yang dapat diakses oleh pengguna berdasarkan email Google"
+    },
+    "/users/{workspaceId}/master_items/{itemId}": {
       "schema": { "$ref": "#/entities/MasterItem" },
-      "description": "Koleksi master data barang milik masing-masing pengguna"
+      "description": "Koleksi master data barang milik workspace"
     },
-    "/users/{userId}/opname_sessions/{sessionId}": {
+    "/users/{workspaceId}/opname_sessions/{sessionId}": {
       "schema": { "$ref": "#/entities/OpnameSession" },
-      "description": "Daftar sesi input stok aktual per pengguna"
+      "description": "Daftar sesi input stok aktual per workspace"
     },
-    "/users/{userId}/opname_sessions/{sessionId}/entries/{entryId}": {
+    "/users/{workspaceId}/opname_sessions/{sessionId}/entries/{entryId}": {
       "schema": { "$ref": "#/entities/OpnameEntry" },
       "description": "Detail hitungan stok aktual per item dalam sesi opname"
     }

@@ -1,0 +1,415 @@
+/**
+ * Excel (.xlsx / .xls / .csv / .tsv) import & export helpers via SheetJS (window.XLSX).
+ * Mirrors Android's ExcelExporter (3-sheet session report, 2-sheet all-sessions report)
+ * and MasterImportParser (6-column template + smart ERP header detection).
+ */
+import {
+  computeSessionCounts,
+  computeVariance,
+  EPSILON,
+  formatDateTime,
+  isZeroQty,
+  masterItemKey,
+  parseSpreadsheetQty,
+  roundQty,
+  safeFileName,
+  summarizeByItem
+} from "./utils.js";
+
+function requireXlsx() {
+  if (!window.XLSX) {
+    throw new Error("Library Excel (SheetJS) belum selesai dimuat. Muat ulang halaman lalu coba lagi.");
+  }
+  return window.XLSX;
+}
+
+function nowStamp() {
+  return new Intl.DateTimeFormat("id-ID", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit"
+  }).format(new Date());
+}
+
+export function exportSessionExcel(session, entries) {
+  const XLSX = requireXlsx();
+  const summaries = summarizeByItem(entries);
+  const totalSystem = roundQty(summaries.reduce((a, s) => a + s.systemQty, 0));
+  const totalActual = roundQty(summaries.reduce((a, s) => a + s.totalActualQty, 0));
+  const totalVariance = computeVariance(totalActual, totalSystem);
+  const matched = summaries.filter((s) => !s.unlisted && isZeroQty(s.netVariance)).length;
+  const surplus = summaries.filter((s) => !s.unlisted && s.netVariance > EPSILON).length;
+  const shortage = summaries.filter((s) => !s.unlisted && s.netVariance < -EPSILON).length;
+  const unlistedCount = summaries.filter((s) => s.unlisted).length;
+
+  // Sheet 1: Ringkasan Opname
+  const sheet1Rows = [
+    ["LAPORAN HASIL STOK OPNAME"],
+    [`Dicetak pada: ${nowStamp()}`],
+    [],
+    ["INFORMASI SESI", "NILAI"],
+    ["Judul Sesi", session.title || "-"],
+    ["Tanggal Opname", session.sessionDate || "-"],
+    ["Gudang / Area", session.warehouse || "-"],
+    ["PIC Counter", session.picCounter || "-"],
+    ["PIC Checker", session.picChecker || "-"],
+    ["Status Sesi", session.status === "SELESAI" ? "Selesai" : "Draft"],
+    ["Pembuat Sesi", session.createdByEmail || "-"],
+    ["Catatan", session.notes || "-"],
+    [],
+    ["RINGKASAN HASIL (PER ITEM UNIK)", "JUMLAH"],
+    ["Total Item Unik", summaries.length],
+    ["Total Baris Input", entries.length],
+    ["Item Sesuai (Selisih 0)", matched],
+    ["Item Selisih Lebih (+)", surplus],
+    ["Item Selisih Kurang (-)", shortage],
+    ["Item Temuan (Tidak di Master)", unlistedCount],
+    ["Total Qty Sistem (Unik)", totalSystem],
+    ["Total Qty Aktual", totalActual],
+    ["Total Selisih Qty", totalVariance]
+  ];
+
+  // Sheet 2: Rekap Per Item
+  const sheet2Rows = [
+    [`REKAP PER ITEM — ${session.title || ""} (${session.sessionDate || ""})`],
+    ["Qty Sistem dihitung 1x per item unik; Total Aktual adalah penjumlahan seluruh baris input."],
+    [],
+    ["No", "Item Code", "Description", "U/M", "Location", "Gudang", "Jml Baris", "Qty Sistem", "Total Aktual", "Selisih Akhir", "Status"]
+  ];
+  summaries.forEach((s, idx) => {
+    const status = s.unlisted
+      ? "TEMUAN"
+      : isZeroQty(s.netVariance)
+      ? "SESUAI"
+      : s.netVariance > 0
+      ? "LEBIH"
+      : "KURANG";
+    sheet2Rows.push([
+      idx + 1,
+      s.itemCode,
+      s.description,
+      s.um,
+      s.location,
+      s.gudang,
+      s.lineCount,
+      s.systemQty,
+      s.totalActualQty,
+      s.netVariance,
+      status
+    ]);
+  });
+  if (summaries.length > 0) {
+    sheet2Rows.push([
+      "",
+      "",
+      "TOTAL",
+      "",
+      "",
+      "",
+      summaries.reduce((a, s) => a + s.lineCount, 0),
+      totalSystem,
+      totalActual,
+      totalVariance,
+      ""
+    ]);
+  }
+
+  // Sheet 3: Detail Stok Aktual (per baris input)
+  const sheet3Rows = [
+    [`DETAIL STOK AKTUAL — ${session.title || ""} (${session.sessionDate || ""})`],
+    [`Gudang: ${session.warehouse || "-"} | PIC Counter: ${session.picCounter || "-"} | PIC Checker: ${session.picChecker || "-"}`],
+    [],
+    ["No", "Item Code", "Description", "U/M", "Location", "Gudang", "Qty Sistem", "Qty Aktual", "Selisih", "Status", "Catatan", "Waktu Input"]
+  ];
+  entries.forEach((e, idx) => {
+    const status = e.unlisted
+      ? "TEMUAN"
+      : isZeroQty(e.variance)
+      ? "SESUAI"
+      : e.variance > 0
+      ? "LEBIH"
+      : "KURANG";
+    sheet3Rows.push([
+      idx + 1,
+      e.itemCode || "",
+      e.description || "",
+      e.um || "Pcs",
+      e.location || "",
+      e.gudang || "",
+      roundQty(e.systemQty),
+      roundQty(e.actualQty),
+      roundQty(e.variance),
+      status,
+      e.note || "",
+      formatDateTime(e.updatedAt || e.countedAt)
+    ]);
+  });
+
+  const wb = XLSX.utils.book_new();
+  const ws1 = XLSX.utils.aoa_to_sheet(sheet1Rows);
+  const ws2 = XLSX.utils.aoa_to_sheet(sheet2Rows);
+  const ws3 = XLSX.utils.aoa_to_sheet(sheet3Rows);
+  ws1["!cols"] = [{ wch: 32 }, { wch: 40 }];
+  ws2["!cols"] = [
+    { wch: 6 }, { wch: 18 }, { wch: 34 }, { wch: 9 }, { wch: 16 },
+    { wch: 18 }, { wch: 10 }, { wch: 13 }, { wch: 14 }, { wch: 14 }, { wch: 12 }
+  ];
+  ws3["!cols"] = [
+    { wch: 6 }, { wch: 18 }, { wch: 34 }, { wch: 9 }, { wch: 16 },
+    { wch: 18 }, { wch: 13 }, { wch: 13 }, { wch: 13 }, { wch: 12 }, { wch: 28 }, { wch: 18 }
+  ];
+  XLSX.utils.book_append_sheet(wb, ws1, "Ringkasan Opname");
+  XLSX.utils.book_append_sheet(wb, ws2, "Rekap Per Item");
+  XLSX.utils.book_append_sheet(wb, ws3, "Detail Stok Aktual");
+
+  const fname = `Opname_${safeFileName(session.title)}_${session.sessionDate || "sesi"}.xlsx`;
+  XLSX.writeFile(wb, fname);
+  return fname;
+}
+
+export function exportAllSessionsExcel(sessions, entriesBySessionMap) {
+  const XLSX = requireXlsx();
+  const summaryRows = [
+    ["LAPORAN GABUNGAN SEMUA SESI STOK OPNAME"],
+    [`Dicetak pada: ${nowStamp()}`],
+    [],
+    ["No", "Tanggal", "Judul Sesi", "Gudang", "PIC Counter", "PIC Checker", "Status", "Pembuat", "Item Unik", "Sesuai", "Selisih", "Temuan", "Jml Baris"]
+  ];
+  const allEntryRows = [
+    ["SEMUA BARIS STOK AKTUAL"],
+    [],
+    ["Tanggal", "Judul Sesi", "Status Sesi", "Item Code", "Description", "U/M", "Location", "Gudang", "Qty Sistem", "Qty Aktual", "Selisih", "Status", "Catatan"]
+  ];
+
+  sessions.forEach((s, idx) => {
+    const entries = entriesBySessionMap.get(s.id) || [];
+    const counts = computeSessionCounts(entries);
+    summaryRows.push([
+      idx + 1,
+      s.sessionDate || "",
+      s.title || "",
+      s.warehouse || "",
+      s.picCounter || "",
+      s.picChecker || "",
+      s.status === "SELESAI" ? "Selesai" : "Draft",
+      s.createdByEmail || "",
+      counts.totalItems,
+      counts.matchedItems,
+      counts.varianceItems,
+      counts.unlistedItems,
+      entries.length
+    ]);
+    entries.forEach((e) => {
+      const status = e.unlisted
+        ? "TEMUAN"
+        : isZeroQty(e.variance)
+        ? "SESUAI"
+        : e.variance > 0
+        ? "LEBIH"
+        : "KURANG";
+      const note = e.unlisted
+        ? (e.note ? `[TEMUAN] ${e.note}` : "[TEMUAN]")
+        : (e.note || "");
+      allEntryRows.push([
+        s.sessionDate || "",
+        s.title || "",
+        s.status === "SELESAI" ? "Selesai" : "Draft",
+        e.itemCode || "",
+        e.description || "",
+        e.um || "Pcs",
+        e.location || "",
+        e.gudang || "",
+        roundQty(e.systemQty),
+        roundQty(e.actualQty),
+        roundQty(e.variance),
+        status,
+        note
+      ]);
+    });
+  });
+
+  const wb = XLSX.utils.book_new();
+  const ws1 = XLSX.utils.aoa_to_sheet(summaryRows);
+  const ws2 = XLSX.utils.aoa_to_sheet(allEntryRows);
+  ws1["!cols"] = [
+    { wch: 5 }, { wch: 12 }, { wch: 28 }, { wch: 16 }, { wch: 16 }, { wch: 16 },
+    { wch: 10 }, { wch: 26 }, { wch: 10 }, { wch: 9 }, { wch: 9 }, { wch: 9 }, { wch: 10 }
+  ];
+  ws2["!cols"] = [
+    { wch: 12 }, { wch: 26 }, { wch: 10 }, { wch: 18 }, { wch: 32 }, { wch: 9 },
+    { wch: 15 }, { wch: 16 }, { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 11 }, { wch: 28 }
+  ];
+  XLSX.utils.book_append_sheet(wb, ws1, "Ringkasan Sesi");
+  XLSX.utils.book_append_sheet(wb, ws2, "Semua Item Aktual");
+
+  const fname = `StokOpname_Semua_Sesi_${new Date().toISOString().slice(0, 10)}.xlsx`;
+  XLSX.writeFile(wb, fname);
+  return fname;
+}
+
+export function exportMasterTemplateExcel() {
+  const XLSX = requireXlsx();
+  const rows = [
+    ["Warehouse", "Item", "Description", "U/M", "Location", "Location On Hand"],
+    ["DPIL", "DP-330S-T", "330S 50M", "RL", "PFG", 995],
+    ["DPIL", "DP-S20MK", "THINNER", "CAN", "PFG", 9.5]
+  ];
+  const wb = XLSX.utils.book_new();
+  const ws = XLSX.utils.aoa_to_sheet(rows);
+  ws["!cols"] = [{ wch: 14 }, { wch: 18 }, { wch: 30 }, { wch: 10 }, { wch: 14 }, { wch: 18 }];
+  XLSX.utils.book_append_sheet(wb, ws, "Master Data");
+  const fname = "Template_Master_StokOpname.xlsx";
+  XLSX.writeFile(wb, fname);
+  return fname;
+}
+
+export function exportMasterDataExcel(masterItems) {
+  const XLSX = requireXlsx();
+  const rows = [["Warehouse", "Item", "Description", "U/M", "Location", "Location On Hand"]];
+  masterItems.forEach((m) => {
+    rows.push([
+      m.gudang || "",
+      m.itemCode || "",
+      m.description || "",
+      m.um || "Pcs",
+      m.location || "",
+      roundQty(m.qty)
+    ]);
+  });
+  const wb = XLSX.utils.book_new();
+  const ws = XLSX.utils.aoa_to_sheet(rows);
+  ws["!cols"] = [{ wch: 16 }, { wch: 20 }, { wch: 36 }, { wch: 10 }, { wch: 16 }, { wch: 18 }];
+  XLSX.utils.book_append_sheet(wb, ws, "Master Data");
+  const fname = `MasterData_StokOpname_${new Date().toISOString().slice(0, 10)}.xlsx`;
+  XLSX.writeFile(wb, fname);
+  return fname;
+}
+
+function normHeader(h) {
+  return String(h ?? "").trim().toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+}
+
+function detectColumns(headers) {
+  const col = {
+    gudang: -1,
+    itemCode: -1,
+    description: -1,
+    um: -1,
+    location: -1,
+    qty: -1
+  };
+  const used = new Set();
+
+  headers.forEach((raw, idx) => {
+    const h = normHeader(raw);
+    if (!h) return;
+    if (col.gudang === -1 && (h === "warehouse" || h === "gudang" || h === "wh" || h === "site")) {
+      col.gudang = idx; used.add(idx);
+    } else if (col.itemCode === -1 && (h === "item" || h === "item code" || h === "kode barang" || h === "kode" || h === "sku" || h === "barcode")) {
+      col.itemCode = idx; used.add(idx);
+    } else if (col.description === -1 && (h === "description" || h === "deskripsi" || h === "nama barang" || h === "nama item" || h === "nama")) {
+      col.description = idx; used.add(idx);
+    } else if (col.um === -1 && (h === "u m" || h === "um" || h === "uom" || h === "unit" || h === "satuan")) {
+      col.um = idx; used.add(idx);
+    } else if (col.location === -1 && (h === "location" || h === "lokasi" || h === "loc" || h === "bin" || h === "rak")) {
+      col.location = idx; used.add(idx);
+    } else if (
+      col.qty === -1 &&
+      (h === "location on hand" || h === "location o" || h.startsWith("location on") || h === "on hand" || h === "qty" || h === "qty sistem" || h === "stok" || h === "stock")
+    ) {
+      col.qty = idx; used.add(idx);
+    }
+  });
+
+  // Fallback for "item on hand" if "location on hand" wasn't present
+  if (col.qty === -1) {
+    headers.forEach((raw, idx) => {
+      if (used.has(idx)) return;
+      const h = normHeader(raw);
+      if (h === "item on hand" || h.includes("on hand") || h.includes("qty")) {
+        col.qty = idx; used.add(idx);
+      }
+    });
+  }
+
+  return col;
+}
+
+export async function parseMasterFile(file, existingMasterItems = []) {
+  const XLSX = requireXlsx();
+  const buf = await file.arrayBuffer();
+  const wb = XLSX.read(buf, { type: "array" });
+  const sheetName = wb.SheetNames[0];
+  if (!sheetName) throw new Error("File tidak memiliki sheet yang dapat dibaca.");
+  const sheet = wb.Sheets[sheetName];
+  const matrix = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: "" });
+  if (matrix.length < 2) {
+    throw new Error("File kosong atau hanya berisi header tanpa baris data.");
+  }
+
+  const headerRowIdx = matrix.findIndex((r) => Array.isArray(r) && r.some((cell) => String(cell).trim() !== ""));
+  if (headerRowIdx < 0) throw new Error("Baris header tidak ditemukan.");
+  const headers = matrix[headerRowIdx];
+  const col = detectColumns(headers);
+
+  if (col.itemCode === -1 || col.description === -1) {
+    throw new Error("Kolom wajib \"Item\" dan \"Description\" tidak ditemukan. Gunakan Template Master Data.");
+  }
+
+  const matchedColumns = [];
+  if (col.gudang >= 0) matchedColumns.push(String(headers[col.gudang]));
+  if (col.itemCode >= 0) matchedColumns.push(String(headers[col.itemCode]));
+  if (col.description >= 0) matchedColumns.push(String(headers[col.description]));
+  if (col.um >= 0) matchedColumns.push(String(headers[col.um]));
+  if (col.location >= 0) matchedColumns.push(String(headers[col.location]));
+  if (col.qty >= 0) matchedColumns.push(String(headers[col.qty]));
+
+  const existingKeys = new Set(existingMasterItems.map((m) => masterItemKey(m.itemCode, m.gudang, m.location)));
+  const seenInFile = new Map();
+  let skippedRows = 0;
+
+  for (let i = headerRowIdx + 1; i < matrix.length; i++) {
+    const row = matrix[i];
+    if (!Array.isArray(row)) continue;
+    const itemCode = String(row[col.itemCode] ?? "").trim().slice(0, 64);
+    const description = String(row[col.description] ?? "").trim().slice(0, 160);
+    if (!itemCode || !description) {
+      if (row.some((c) => String(c).trim() !== "")) skippedRows++;
+      continue;
+    }
+    const gudang = col.gudang >= 0 ? String(row[col.gudang] ?? "").trim().slice(0, 80) : "";
+    const location = col.location >= 0 ? String(row[col.location] ?? "").trim().slice(0, 60) : "";
+    const um = (col.um >= 0 ? String(row[col.um] ?? "").trim() : "") || "Pcs";
+    const qty = col.qty >= 0 ? parseSpreadsheetQty(row[col.qty]) : 0;
+
+    const key = masterItemKey(itemCode, gudang, location);
+    seenInFile.set(key, {
+      itemCode,
+      description,
+      um: um.slice(0, 24),
+      gudang,
+      location,
+      qty
+    });
+  }
+
+  const items = Array.from(seenInFile.values());
+  let newCount = 0;
+  let updateCount = 0;
+  items.forEach((it) => {
+    if (existingKeys.has(masterItemKey(it.itemCode, it.gudang, it.location))) updateCount++;
+    else newCount++;
+  });
+
+  return {
+    fileName: file.name,
+    items,
+    newCount,
+    updateCount,
+    skippedRows,
+    matchedColumns,
+    ignoredColumnCount: Math.max(0, headers.filter((h) => String(h).trim() !== "").length - matchedColumns.length)
+  };
+}

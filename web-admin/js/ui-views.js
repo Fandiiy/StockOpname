@@ -1,0 +1,815 @@
+/**
+ * Pure HTML view renderers for StokOpname Web Admin.
+ * All dynamic strings are strictly escaped with `esc()`.
+ */
+import { isDefaultAdminEmail } from "./firebase-service.js";
+import {
+  EPSILON,
+  esc,
+  formatDateTime,
+  formatIsoDate,
+  formatQty,
+  formatSignedQty,
+  formatTime,
+  isZeroQty,
+  lineIndexMap,
+  matchesWildcardQuery,
+  summarizeByItem,
+  toMillis
+} from "./utils.js";
+
+const PAGE_SIZE = 100;
+
+function varianceBadge(variance, unlisted = false) {
+  if (unlisted) return `<span class="badge badge-warning">TEMUAN</span>`;
+  if (isZeroQty(variance)) return `<span class="badge badge-success">SESUAI</span>`;
+  if (variance > 0) return `<span class="badge badge-warning">+${formatQty(variance)} Lebih</span>`;
+  return `<span class="badge badge-danger">${formatSignedQty(variance)} Kurang</span>`;
+}
+
+function uniqueSorted(values) {
+  const seen = new Map();
+  values.forEach((v) => {
+    const clean = String(v || "").trim();
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (!seen.has(key)) seen.set(key, clean);
+  });
+  return Array.from(seen.values()).sort((a, b) => a.localeCompare(b, "id"));
+}
+
+export function renderAuthScreen({ configMeta, errorMsg, loadingConfig, needsConfig }) {
+  return `
+    <div class="auth-screen">
+      <div class="auth-card">
+        <div class="brand-mark">
+          <div class="brand-icon">SO</div>
+          <div>
+            <div>StokOpname Web Admin</div>
+            <div class="sidebar-sub">Monitoring Real-Time &amp; Manajemen Gudang</div>
+          </div>
+        </div>
+        ${
+          needsConfig
+            ? `
+              <h1>Hubungkan ke Proyek Firebase</h1>
+              <p>Untuk menjalankan Web Admin di luar Firebase Hosting, masukkan <strong>apiKey</strong> dan <strong>appId</strong> Web App dari proyek Firebase yang sama dengan aplikasi Android.</p>
+              <div class="auth-meta">
+                <div>Proyek: <strong class="mono">${esc(configMeta.projectId)}</strong></div>
+                <div>Database: <strong class="mono">${esc(configMeta.databaseId)}</strong></div>
+              </div>
+              ${errorMsg ? `<div class="error-box">${esc(errorMsg)}</div>` : ""}
+              <button class="btn btn-primary" data-action="open-config">Atur Konfigurasi Firebase Web</button>
+              <p class="helper-text">Atau deploy folder <code>web-admin/</code> dengan <code>firebase deploy --only hosting</code> agar konfigurasi terisi otomatis tanpa input manual.</p>
+            `
+            : `
+              <h1>Masuk sebagai Admin</h1>
+              <p>Terhubung real-time ke database yang sama dengan aplikasi Android. Setiap input scan atau perubahan dari HP PIC akan langsung tampil di dashboard ini.</p>
+              <div class="auth-meta">
+                <div>Proyek: <strong class="mono">${esc(configMeta.projectId)}</strong></div>
+                <div>Database: <strong class="mono">${esc(configMeta.databaseId)}</strong></div>
+                <div>Akses: <strong>Khusus Akun Admin Terdaftar</strong></div>
+              </div>
+              ${errorMsg ? `<div class="error-box">${esc(errorMsg)}</div>` : ""}
+              <button class="btn btn-google" data-action="sign-in" ${loadingConfig ? "disabled" : ""}>
+                Masuk dengan Google
+              </button>
+              <div style="display:flex;justify-content:space-between;align-items:center;">
+                <span class="helper-text">Sumber config: ${esc(configMeta.source || "otomatis")}</span>
+                <button class="btn btn-sm" data-action="open-config">Ubah Config</button>
+              </div>
+            `
+        }
+      </div>
+    </div>
+  `;
+}
+
+export function renderDeniedScreen(user, reason) {
+  return `
+    <div class="auth-screen">
+      <div class="auth-card">
+        <div class="brand-mark">
+          <div class="brand-icon">SO</div>
+          <div>StokOpname Web Admin</div>
+        </div>
+        <h1>Akses Ditolak</h1>
+        <div class="error-box">${esc(reason)}</div>
+        <p class="helper-text">Login sebagai: <strong>${esc(user?.email || "-")}</strong></p>
+        <button class="btn" data-action="sign-out">Ganti Akun Google</button>
+      </div>
+    </div>
+  `;
+}
+
+export function renderAppShell(state, bodyHtml) {
+  const draftCount = state.sessions.filter((s) => s.status === "DRAFT").length;
+  const tabMeta = {
+    dashboard: {
+      title: "Dashboard Monitoring Live",
+      sub: "Pantau input opname dari perangkat Android secara real-time"
+    },
+    master: {
+      title: "Kelola Master Data",
+      sub: "Impor/ekspor Excel & kelola referensi barang gudang (mendukung desimal)"
+    },
+    members: {
+      title: "Kelola Akun Tim (Admin & PIC)",
+      sub: "Atur akun Google yang dapat login di Web Admin & aplikasi Android"
+    }
+  }[state.activeTab];
+
+  const liveClass = state.isFromCache ? "live-pill offline" : "live-pill";
+  const liveLabel = state.isFromCache
+    ? "Cache / Reconnecting…"
+    : state.lastSyncAt
+    ? `LIVE • ${formatTime(state.lastSyncAt)}`
+    : "LIVE • Terhubung";
+
+  return `
+    <div class="shell">
+      <aside class="sidebar">
+        <div class="sidebar-brand">
+          <div class="brand-mark">
+            <div class="brand-icon">SO</div>
+            <div>
+              <div>StokOpname</div>
+              <div class="sidebar-sub">${esc(state.workspaceTitle)}</div>
+            </div>
+          </div>
+        </div>
+        <nav class="nav-list" aria-label="Menu utama">
+          <button class="nav-btn ${state.activeTab === "dashboard" ? "active" : ""}" data-tab="dashboard">
+            <span class="nav-btn-left">Dashboard Live</span>
+            <span class="nav-count">${draftCount} Draft</span>
+          </button>
+          <button class="nav-btn ${state.activeTab === "master" ? "active" : ""}" data-tab="master">
+            <span class="nav-btn-left">Master Data</span>
+            <span class="nav-count">${state.masterItems.length}</span>
+          </button>
+          <button class="nav-btn ${state.activeTab === "members" ? "active" : ""}" data-tab="members">
+            <span class="nav-btn-left">Akun Tim</span>
+            <span class="nav-count">${state.members.length}</span>
+          </button>
+        </nav>
+        <div class="user-box">
+          <div>
+            <div class="user-name">${esc(state.user?.displayName || "Admin")}</div>
+            <div class="user-email">${esc(state.user?.email || "")}</div>
+            <div style="margin-top:4px;">
+              <span class="badge ${state.isDefaultAdmin ? "badge-info" : "badge-neutral"}">
+                ${state.isDefaultAdmin ? "ADMIN UTAMA" : "CO-ADMIN"}
+              </span>
+            </div>
+          </div>
+          <button class="btn btn-sm" data-action="sign-out">Keluar</button>
+        </div>
+      </aside>
+
+      <div class="main">
+        <header class="topbar">
+          <div class="topbar-title">
+            <h2>${esc(tabMeta.title)}</h2>
+            <span>${esc(tabMeta.sub)}</span>
+          </div>
+          <div class="topbar-actions">
+            <span class="${liveClass}" title="Sinkronisasi real-time dengan Firestore">
+              <span class="live-dot"></span>${esc(liveLabel)}
+            </span>
+            ${
+              state.activeTab === "dashboard" && state.sessions.length > 0
+                ? `<button class="btn btn-sm" data-action="export-all-sessions">Ekspor Semua Excel</button>`
+                : ""
+            }
+          </div>
+        </header>
+        <main class="content">${bodyHtml}</main>
+      </div>
+    </div>
+  `;
+}
+
+export function renderDashboardView(state) {
+  const draftSessions = state.sessions.filter((s) => s.status === "DRAFT");
+  const doneSessions = state.sessions.filter((s) => s.status === "SELESAI");
+  const activeSummaries = summarizeByItem(state.activeEntries);
+  const activeUnlisted = activeSummaries.filter((s) => s.unlisted).length;
+  const activeMatched = activeSummaries.filter((s) => !s.unlisted && isZeroQty(s.netVariance)).length;
+  const activeVariance = activeSummaries.filter((s) => !s.unlisted && !isZeroQty(s.netVariance)).length;
+
+  const filteredSessions = state.sessions.filter((s) => {
+    if (state.sessionStatusFilter !== "ALL" && s.status !== state.sessionStatusFilter) return false;
+    return matchesWildcardQuery(
+      state.sessionSearch,
+      s.title,
+      s.warehouse,
+      s.picCounter,
+      s.picChecker,
+      s.createdByEmail,
+      s.sessionDate
+    );
+  });
+
+  const selectedSession = state.sessions.find((s) => s.id === state.selectedSessionId) || null;
+
+  return `
+    <section class="kpi-grid">
+      <div class="kpi-card primary">
+        <div class="kpi-label">Sesi Aktif (DRAFT)</div>
+        <div class="kpi-value">${draftSessions.length}</div>
+        <div class="kpi-sub">Menerima input real-time dari Android</div>
+      </div>
+      <div class="kpi-card success">
+        <div class="kpi-label">Sesi Selesai</div>
+        <div class="kpi-value">${doneSessions.length}</div>
+        <div class="kpi-sub">Terkunci &amp; siap ekspor laporan</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Master Data Barang</div>
+        <div class="kpi-value">${state.masterItems.length}</div>
+        <div class="kpi-sub">Referensi stok sistem</div>
+      </div>
+      <div class="kpi-card warning">
+        <div class="kpi-label">Akun Tim Terdaftar</div>
+        <div class="kpi-value">${state.members.length}</div>
+        <div class="kpi-sub">${state.members.filter((m) => m.role === "ADMIN").length} Admin • ${state.members.filter((m) => m.role === "PIC").length} PIC</div>
+      </div>
+    </section>
+
+    <section class="split-grid">
+      <div class="card">
+        <div class="card-header">
+          <h3>Daftar Sesi Opname</h3>
+          ${
+            state.isDefaultAdmin && state.sessions.length > 0
+              ? `<button class="btn btn-sm btn-danger-outline" data-action="delete-all-sessions">Hapus Semua</button>`
+              : ""
+          }
+        </div>
+        <div class="card-body" style="padding-bottom:10px;border-bottom:1px solid var(--border);display:flex;flex-direction:column;gap:8px;">
+          <input class="input" type="search" placeholder="Cari sesi (pakai *)…" value="${esc(state.sessionSearch)}" data-bind="sessionSearch" />
+          <div class="tabs">
+            <button class="tab-btn ${state.sessionStatusFilter === "ALL" ? "active" : ""}" data-session-filter="ALL">Semua (${state.sessions.length})</button>
+            <button class="tab-btn ${state.sessionStatusFilter === "DRAFT" ? "active" : ""}" data-session-filter="DRAFT">Draft (${draftSessions.length})</button>
+            <button class="tab-btn ${state.sessionStatusFilter === "SELESAI" ? "active" : ""}" data-session-filter="SELESAI">Selesai (${doneSessions.length})</button>
+          </div>
+        </div>
+        <div class="session-list">
+          ${
+            filteredSessions.length === 0
+              ? `<div class="empty-state"><strong>Belum ada sesi</strong><span>Buat sesi opname dari aplikasi Android atau ubah filter pencarian.</span></div>`
+              : filteredSessions
+                  .map((s) => {
+                    const isDraft = s.status === "DRAFT";
+                    const isActive = s.id === state.selectedSessionId;
+                    return `
+                      <button class="session-row ${isActive ? "active" : ""}" data-select-session="${esc(s.id)}">
+                        <div class="session-row-top">
+                          <span class="session-title">${esc(s.title)}</span>
+                          <span class="badge ${isDraft ? "badge-info" : "badge-success"}">${esc(s.status)}</span>
+                        </div>
+                        <div class="session-meta">
+                          <span>${esc(formatIsoDate(s.sessionDate))}</span>
+                          ${s.warehouse ? `<span>• ${esc(s.warehouse)}</span>` : ""}
+                          <span class="badge ${s.createdByRole === "PIC" ? "badge-warning" : "badge-neutral"}">${esc(s.createdByRole || "ADMIN")}</span>
+                        </div>
+                        <div class="session-meta">
+                          <span>Counter: ${esc(s.picCounter)}</span>
+                          <span>• ${s.totalItems ?? 0} item unik (${s.matchedItems ?? 0} sesuai, ${s.varianceItems ?? 0} selisih)</span>
+                        </div>
+                      </button>
+                    `;
+                  })
+                  .join("")
+          }
+        </div>
+      </div>
+
+      <div>
+        ${
+          selectedSession
+            ? renderSessionDetailCard(state, selectedSession, activeSummaries, activeMatched, activeVariance, activeUnlisted)
+            : `<div class="card"><div class="empty-state" style="padding:56px 24px;"><strong>Pilih Sesi untuk Monitoring Live</strong><span>Klik salah satu sesi di sebelah kiri untuk memantau input fisik dari perangkat Android secara real-time.</span></div></div>`
+        }
+      </div>
+    </section>
+  `;
+}
+
+function renderSessionDetailCard(state, session, summaries, matchedCount, varianceCount, unlistedCount) {
+  const isDraft = session.status === "DRAFT";
+  const isCreator =
+    String(session.createdByEmail || "").trim().toLowerCase() ===
+    String(state.user?.email || "").trim().toLowerCase();
+  const canReopen = !isDraft && isCreator;
+
+  const availableGudang = uniqueSorted([
+    ...state.activeEntries.map((e) => e.gudang),
+    ...state.masterItems.map((m) => m.gudang)
+  ]);
+  const availableLocations = uniqueSorted([
+    ...state.activeEntries
+      .filter((e) => !state.entryGudang || String(e.gudang || "").trim().toLowerCase() === state.entryGudang.toLowerCase())
+      .map((e) => e.location),
+    ...state.masterItems
+      .filter((m) => !state.entryGudang || String(m.gudang || "").trim().toLowerCase() === state.entryGudang.toLowerCase())
+      .map((m) => m.location)
+  ]);
+
+  const countedMasterIds = new Set(state.activeEntries.map((e) => e.masterItemId).filter(Boolean));
+  const uncountedMaster = state.masterItems.filter((m) => {
+    if (countedMasterIds.has(m.id)) return false;
+    if (state.entryGudang && String(m.gudang || "").trim().toLowerCase() !== state.entryGudang.toLowerCase()) return false;
+    if (state.entryLocation && String(m.location || "").trim().toLowerCase() !== state.entryLocation.toLowerCase()) return false;
+    return matchesWildcardQuery(state.entrySearch, m.itemCode, m.description, m.gudang, m.location);
+  });
+
+  const lineIdx = lineIndexMap(state.activeEntries);
+  const summaryByKey = new Map(summaries.map((s) => [s.masterKey, s]));
+
+  const filteredEntries = state.activeEntries.filter((e) => {
+    if (state.entryGudang && String(e.gudang || "").trim().toLowerCase() !== state.entryGudang.toLowerCase()) return false;
+    if (state.entryLocation && String(e.location || "").trim().toLowerCase() !== state.entryLocation.toLowerCase()) return false;
+    if (!matchesWildcardQuery(state.entrySearch, e.itemCode, e.description, e.gudang, e.location, e.note)) return false;
+    const sum = summaryByKey.get((e.masterItemId || "").trim() || e.id);
+    const netVar = sum ? sum.netVariance : e.variance;
+    if (state.entryStatusFilter === "TEMUAN") return Boolean(e.unlisted);
+    if (state.entryStatusFilter === "SESUAI") return !e.unlisted && isZeroQty(netVar);
+    if (state.entryStatusFilter === "SELISIH") return !e.unlisted && !isZeroQty(netVar);
+    return true;
+  });
+
+  const filteredSummaries = summaries.filter((s) => {
+    if (state.entryGudang && String(s.gudang || "").trim().toLowerCase() !== state.entryGudang.toLowerCase()) return false;
+    if (state.entryLocation && String(s.location || "").trim().toLowerCase() !== state.entryLocation.toLowerCase()) return false;
+    if (!matchesWildcardQuery(state.entrySearch, s.itemCode, s.description, s.gudang, s.location)) return false;
+    if (state.entryStatusFilter === "TEMUAN") return s.unlisted;
+    if (state.entryStatusFilter === "SESUAI") return !s.unlisted && isZeroQty(s.netVariance);
+    if (state.entryStatusFilter === "SELISIH") return !s.unlisted && !isZeroQty(s.netVariance);
+    return true;
+  });
+
+  const totalCountedUnique = state.masterItems.length > 0
+    ? state.masterItems.filter((m) => countedMasterIds.has(m.id)).length
+    : summaries.length;
+  const pct = state.masterItems.length > 0
+    ? Math.min(100, Math.round((totalCountedUnique / state.masterItems.length) * 100))
+    : 0;
+
+  return `
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <h3>${esc(session.title)}</h3>
+            <span class="badge ${isDraft ? "badge-info" : "badge-success"}">${isDraft ? "DRAFT (LIVE)" : "SELESAI"}</span>
+            ${unlistedCount > 0 ? `<span class="badge badge-warning">${unlistedCount} Temuan</span>` : ""}
+          </div>
+          <div class="helper-text" style="margin-top:3px;">
+            ${esc(formatIsoDate(session.sessionDate))} • Gudang: ${esc(session.warehouse || "-")} • Counter: ${esc(session.picCounter)} • Checker: ${esc(session.picChecker)} • Dibuat: ${esc(session.createdByEmail || "-")}
+          </div>
+        </div>
+        <div class="toolbar">
+          <button class="btn btn-sm" data-action="export-active-session">Ekspor Excel (.xlsx)</button>
+          ${
+            isDraft
+              ? `<button class="btn btn-sm btn-success" data-action="finish-session" data-id="${esc(session.id)}">Tutup Sesi (SELESAI)</button>`
+              : canReopen
+              ? `<button class="btn btn-sm" data-action="reopen-session" data-id="${esc(session.id)}">Buka Kembali</button>`
+              : ""
+          }
+          ${
+            state.isDefaultAdmin
+              ? `<button class="btn btn-sm btn-danger-outline" data-action="delete-session" data-id="${esc(session.id)}">Hapus</button>`
+              : ""
+          }
+        </div>
+      </div>
+
+      <div class="card-body" style="border-bottom:1px solid var(--border);display:flex;flex-direction:column;gap:12px;">
+        <div class="kpi-grid" style="grid-template-columns:repeat(auto-fit,minmax(130px,1fr));">
+          <div class="kpi-card" style="padding:12px;">
+            <div class="kpi-label">Item Unik</div>
+            <div class="kpi-value" style="font-size:20px;">${summaries.length}</div>
+            <div class="kpi-sub">${state.activeEntries.length} baris input</div>
+          </div>
+          <div class="kpi-card success" style="padding:12px;">
+            <div class="kpi-label">Sesuai</div>
+            <div class="kpi-value" style="font-size:20px;">${matchedCount}</div>
+            <div class="kpi-sub">Selisih 0</div>
+          </div>
+          <div class="kpi-card danger" style="padding:12px;">
+            <div class="kpi-label">Selisih</div>
+            <div class="kpi-value" style="font-size:20px;">${varianceCount}</div>
+            <div class="kpi-sub">Perlu cek ulang</div>
+          </div>
+          <div class="kpi-card warning" style="padding:12px;">
+            <div class="kpi-label">Barang Temuan</div>
+            <div class="kpi-value" style="font-size:20px;">${unlistedCount}</div>
+            <div class="kpi-sub">Tidak di Master Data</div>
+          </div>
+        </div>
+
+        ${
+          state.masterItems.length > 0
+            ? `
+              <div style="display:flex;flex-direction:column;gap:4px;">
+                <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--text-muted);">
+                  <span>Progress Cakupan Master Data</span>
+                  <strong class="mono">${totalCountedUnique} / ${state.masterItems.length} item (${pct}%)</strong>
+                </div>
+                <div class="progress"><div class="progress-fill" style="width:${pct}%;"></div></div>
+              </div>
+            `
+            : ""
+        }
+
+        <div class="toolbar">
+          <div class="tabs">
+            <button class="tab-btn ${state.entryViewMode === "lines" ? "active" : ""}" data-entry-view="lines">Detail Baris (${state.activeEntries.length})</button>
+            <button class="tab-btn ${state.entryViewMode === "summary" ? "active" : ""}" data-entry-view="summary">Rekap Per Item (${summaries.length})</button>
+            <button class="tab-btn ${state.entryViewMode === "uncounted" ? "active" : ""}" data-entry-view="uncounted">Belum Dihitung (${state.masterItems.filter((m) => !countedMasterIds.has(m.id)).length})</button>
+          </div>
+        </div>
+
+        <div class="toolbar">
+          <input class="input input-search" type="search" placeholder="Cari kode (pakai *), deskripsi, lokasi…" value="${esc(state.entrySearch)}" data-bind="entrySearch" />
+          <select class="select" data-bind="entryGudang">
+            <option value="">Semua Gudang</option>
+            ${availableGudang.map((g) => `<option value="${esc(g)}" ${state.entryGudang === g ? "selected" : ""}>${esc(g)}</option>`).join("")}
+          </select>
+          <select class="select" data-bind="entryLocation">
+            <option value="">Semua Location</option>
+            ${availableLocations.map((l) => `<option value="${esc(l)}" ${state.entryLocation === l ? "selected" : ""}>${esc(l)}</option>`).join("")}
+          </select>
+          ${
+            state.entryViewMode !== "uncounted"
+              ? `
+                <select class="select" data-bind="entryStatusFilter">
+                  <option value="ALL" ${state.entryStatusFilter === "ALL" ? "selected" : ""}>Semua Status</option>
+                  <option value="SESUAI" ${state.entryStatusFilter === "SESUAI" ? "selected" : ""}>Sesuai</option>
+                  <option value="SELISIH" ${state.entryStatusFilter === "SELISIH" ? "selected" : ""}>Selisih</option>
+                  <option value="TEMUAN" ${state.entryStatusFilter === "TEMUAN" ? "selected" : ""}>Temuan</option>
+                </select>
+              `
+              : ""
+          }
+          ${
+            state.entrySearch || state.entryGudang || state.entryLocation || state.entryStatusFilter !== "ALL"
+              ? `<button class="btn btn-sm" data-action="reset-entry-filters">Reset</button>`
+              : ""
+          }
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        ${
+          state.entriesLoading
+            ? `<div class="empty-state"><div class="spinner"></div><span>Menghubungkan stream data real-time…</span></div>`
+            : state.entryViewMode === "uncounted"
+            ? renderUncountedTable(uncountedMaster)
+            : state.entryViewMode === "summary"
+            ? renderSummaryTable(filteredSummaries)
+            : renderEntriesTable(filteredEntries, lineIdx, state.flashEntryIds)
+        }
+      </div>
+    </div>
+  `;
+}
+
+function renderEntriesTable(entries, lineIdx, flashIds) {
+  if (entries.length === 0) {
+    return `<div class="empty-state"><strong>Belum ada baris input</strong><span>Data akan muncul otomatis begitu PIC menginput/scan barang di Android.</span></div>`;
+  }
+  return `
+    <table>
+      <thead>
+        <tr>
+          <th>Kode &amp; Baris</th>
+          <th>Deskripsi</th>
+          <th>Gudang / Loc</th>
+          <th class="num">Sistem</th>
+          <th class="num">Aktual</th>
+          <th class="num">Selisih</th>
+          <th>Status</th>
+          <th>Update</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${entries
+          .slice(0, 300)
+          .map((e) => {
+            const lno = lineIdx.get(e.id);
+            const isFlash = flashIds.has(e.id);
+            return `
+              <tr class="${isFlash ? "live-flash" : ""}">
+                <td>
+                  <div class="mono" style="font-weight:700;color:${e.unlisted ? "var(--warning)" : "var(--primary)"};">${esc(e.itemCode)}</div>
+                  <div style="display:flex;gap:4px;margin-top:2px;">
+                    ${lno ? `<span class="badge badge-neutral">#${lno}</span>` : ""}
+                    ${e.unlisted ? `<span class="badge badge-warning">TEMUAN</span>` : ""}
+                  </div>
+                </td>
+                <td>
+                  <div style="font-weight:600;">${esc(e.description)}</div>
+                  ${e.note ? `<div class="helper-text">${esc(e.note)}</div>` : ""}
+                </td>
+                <td>
+                  <div>${esc(e.gudang || "-")}</div>
+                  <div class="helper-text">${esc(e.location || "-")}</div>
+                </td>
+                <td class="num">${e.unlisted ? "-" : formatQty(e.systemQty)} <span class="helper-text">${esc(e.um)}</span></td>
+                <td class="num" style="font-weight:700;">${formatQty(e.actualQty)} <span class="helper-text">${esc(e.um)}</span></td>
+                <td class="num">${e.unlisted ? "-" : formatSignedQty(e.variance)}</td>
+                <td>${varianceBadge(e.variance, e.unlisted)}</td>
+                <td class="helper-text">${esc(formatTime(e.updatedAt || e.countedAt))}</td>
+              </tr>
+            `;
+          })
+          .join("")}
+      </tbody>
+    </table>
+    ${entries.length > 300 ? `<div class="pager">Menampilkan 300 dari ${entries.length} baris. Gunakan filter atau ekspor Excel untuk seluruh data.</div>` : ""}
+  `;
+}
+
+function renderSummaryTable(summaries) {
+  if (summaries.length === 0) {
+    return `<div class="empty-state"><strong>Belum ada rekap item</strong><span>Tidak ada data yang cocok dengan filter saat ini.</span></div>`;
+  }
+  return `
+    <table>
+      <thead>
+        <tr>
+          <th>Kode</th>
+          <th>Deskripsi</th>
+          <th>Gudang / Loc</th>
+          <th class="num">Baris</th>
+          <th class="num">Sistem</th>
+          <th class="num">Total Aktual</th>
+          <th class="num">Selisih Akhir</th>
+          <th>Status</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${summaries
+          .map(
+            (s) => `
+            <tr>
+              <td class="mono" style="font-weight:700;color:${s.unlisted ? "var(--warning)" : "var(--primary)"};">${esc(s.itemCode)}</td>
+              <td style="font-weight:600;">${esc(s.description)}</td>
+              <td>
+                <div>${esc(s.gudang || "-")}</div>
+                <div class="helper-text">${esc(s.location || "-")}</div>
+              </td>
+              <td class="num">${s.lineCount}</td>
+              <td class="num">${s.unlisted ? "-" : formatQty(s.systemQty)} <span class="helper-text">${esc(s.um)}</span></td>
+              <td class="num" style="font-weight:700;">${formatQty(s.totalActualQty)} <span class="helper-text">${esc(s.um)}</span></td>
+              <td class="num">${s.unlisted ? "-" : formatSignedQty(s.netVariance)}</td>
+              <td>${varianceBadge(s.netVariance, s.unlisted)}</td>
+            </tr>
+          `
+          )
+          .join("")}
+      </tbody>
+    </table>
+  `;
+}
+
+function renderUncountedTable(items) {
+  if (items.length === 0) {
+    return `<div class="empty-state"><strong>Semua item cocok telah dihitung</strong><span>Tidak ada barang belum dihitung pada filter ini.</span></div>`;
+  }
+  return `
+    <table>
+      <thead>
+        <tr>
+          <th>Kode</th>
+          <th>Deskripsi</th>
+          <th>Gudang</th>
+          <th>Location</th>
+          <th class="num">Qty Sistem</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${items
+          .slice(0, 200)
+          .map(
+            (m) => `
+            <tr>
+              <td class="mono" style="font-weight:700;color:var(--primary);">${esc(m.itemCode)}</td>
+              <td>${esc(m.description)}</td>
+              <td>${esc(m.gudang || "-")}</td>
+              <td>${esc(m.location || "-")}</td>
+              <td class="num">${formatQty(m.qty)} <span class="helper-text">${esc(m.um)}</span></td>
+            </tr>
+          `
+          )
+          .join("")}
+      </tbody>
+    </table>
+    ${items.length > 200 ? `<div class="pager">Menampilkan 200 dari ${items.length} item belum dihitung. Gunakan filter untuk mempersempit.</div>` : ""}
+  `;
+}
+
+export function renderMasterView(state) {
+  const availableGudang = uniqueSorted(state.masterItems.map((m) => m.gudang));
+  const availableLocations = uniqueSorted(
+    state.masterItems
+      .filter((m) => !state.masterGudang || String(m.gudang || "").trim().toLowerCase() === state.masterGudang.toLowerCase())
+      .map((m) => m.location)
+  );
+
+  const filtered = state.masterItems.filter((m) => {
+    if (state.masterGudang && String(m.gudang || "").trim().toLowerCase() !== state.masterGudang.toLowerCase()) return false;
+    if (state.masterLocation && String(m.location || "").trim().toLowerCase() !== state.masterLocation.toLowerCase()) return false;
+    return matchesWildcardQuery(state.masterSearch, m.itemCode, m.description, m.gudang, m.location, m.um);
+  });
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const page = Math.min(Math.max(1, state.masterPage), totalPages);
+  const start = (page - 1) * PAGE_SIZE;
+  const pageItems = filtered.slice(start, start + PAGE_SIZE);
+
+  return `
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h3>Daftar Master Barang (${state.masterItems.length})</h3>
+          <div class="helper-text">Perubahan langsung tersinkronisasi ke aplikasi Android.</div>
+        </div>
+        <div class="toolbar">
+          <button class="btn btn-sm" data-action="download-master-template">Template Excel</button>
+          <button class="btn btn-sm" data-action="export-master" ${state.masterItems.length === 0 ? "disabled" : ""}>Ekspor Excel</button>
+          <button class="btn btn-sm" data-action="open-import-master">Impor Excel / CSV</button>
+          <button class="btn btn-sm btn-primary" data-action="add-master">+ Tambah Barang</button>
+          ${
+            state.isDefaultAdmin && state.masterItems.length > 0
+              ? `<button class="btn btn-sm btn-danger-outline" data-action="delete-all-master">Hapus Semua</button>`
+              : ""
+          }
+        </div>
+      </div>
+
+      <div class="card-body" style="border-bottom:1px solid var(--border);">
+        <div class="toolbar">
+          <input class="input input-search" type="search" placeholder="Cari Item Code (pakai *), deskripsi, lokasi…" value="${esc(state.masterSearch)}" data-bind="masterSearch" />
+          <select class="select" data-bind="masterGudang">
+            <option value="">Semua Gudang</option>
+            ${availableGudang.map((g) => `<option value="${esc(g)}" ${state.masterGudang === g ? "selected" : ""}>${esc(g)}</option>`).join("")}
+          </select>
+          <select class="select" data-bind="masterLocation">
+            <option value="">Semua Location</option>
+            ${availableLocations.map((l) => `<option value="${esc(l)}" ${state.masterLocation === l ? "selected" : ""}>${esc(l)}</option>`).join("")}
+          </select>
+          ${
+            state.masterSearch || state.masterGudang || state.masterLocation
+              ? `<button class="btn btn-sm" data-action="reset-master-filters">Reset</button>`
+              : ""
+          }
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        ${
+          pageItems.length === 0
+            ? `<div class="empty-state"><strong>Master Data kosong atau tidak ditemukan</strong><span>Tambahkan barang secara manual atau impor file Excel/CSV.</span></div>`
+            : `
+              <table>
+                <thead>
+                  <tr>
+                    <th>Item Code</th>
+                    <th>Description</th>
+                    <th>U/M</th>
+                    <th>Gudang</th>
+                    <th>Location</th>
+                    <th class="num">Qty Sistem</th>
+                    <th style="text-align:right;">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${pageItems
+                    .map(
+                      (m) => `
+                      <tr>
+                        <td class="mono" style="font-weight:700;color:var(--primary);">${esc(m.itemCode)}</td>
+                        <td style="font-weight:600;">${esc(m.description)}</td>
+                        <td>${esc(m.um || "Pcs")}</td>
+                        <td>${esc(m.gudang || "-")}</td>
+                        <td>${esc(m.location || "-")}</td>
+                        <td class="num">${formatQty(m.qty)}</td>
+                        <td style="text-align:right;white-space:nowrap;">
+                          <button class="btn btn-sm" data-action="edit-master" data-id="${esc(m.id)}">Edit</button>
+                          ${
+                            state.isDefaultAdmin
+                              ? `<button class="btn btn-sm btn-danger-outline" data-action="delete-master" data-id="${esc(m.id)}">Hapus</button>`
+                              : ""
+                          }
+                        </td>
+                      </tr>
+                    `
+                    )
+                    .join("")}
+                </tbody>
+              </table>
+            `
+        }
+      </div>
+
+      <div class="pager">
+        <span>Menampilkan ${filtered.length === 0 ? 0 : start + 1}–${Math.min(start + PAGE_SIZE, filtered.length)} dari ${filtered.length} barang</span>
+        <div class="toolbar">
+          <button class="btn btn-sm" data-action="master-prev" ${page <= 1 ? "disabled" : ""}>Sebelumnya</button>
+          <span class="mono">Hal ${page}/${totalPages}</span>
+          <button class="btn btn-sm" data-action="master-next" ${page >= totalPages ? "disabled" : ""}>Berikutnya</button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+export function renderMembersView(state) {
+  const admins = state.members.filter((m) => m.role === "ADMIN").length;
+  const pics = state.members.filter((m) => m.role === "PIC").length;
+  return `
+    <div class="kpi-grid" style="grid-template-columns:repeat(auto-fit,minmax(190px,1fr));">
+      <div class="kpi-card primary">
+        <div class="kpi-label">Total Akun Terdaftar</div>
+        <div class="kpi-value">${state.members.length}</div>
+        <div class="kpi-sub">Otomatis aktif di Android &amp; Web</div>
+      </div>
+      <div class="kpi-card success">
+        <div class="kpi-label">Akun Admin</div>
+        <div class="kpi-value">${admins}</div>
+        <div class="kpi-sub">Akses penuh &amp; tutup sesi</div>
+      </div>
+      <div class="kpi-card warning">
+        <div class="kpi-label">Akun PIC</div>
+        <div class="kpi-value">${pics}</div>
+        <div class="kpi-sub">Hitung fisik di aplikasi Android</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h3>Daftar Akun Admin &amp; PIC</h3>
+          <div class="helper-text">Menambahkan akun otomatis membuat undangan agar langsung bisa login di aplikasi Android.</div>
+        </div>
+        <button class="btn btn-sm btn-primary" data-action="add-member">+ Tambah Akun</button>
+      </div>
+      <div class="table-wrap">
+        ${
+          state.members.length === 0
+            ? `<div class="empty-state"><strong>Belum ada anggota tambahan</strong><span>Tambahkan email Google tim PIC atau Co-Admin Anda.</span></div>`
+            : `
+              <table>
+                <thead>
+                  <tr>
+                    <th>Nama / Label</th>
+                    <th>Email Google</th>
+                    <th>Role</th>
+                    <th>Ditambahkan</th>
+                    <th style="text-align:right;">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${state.members
+                    .map((m) => {
+                      const isOwner = isDefaultAdminEmail(m.email);
+                      return `
+                        <tr>
+                          <td style="font-weight:600;">${esc(m.displayName)}</td>
+                          <td class="mono">${esc(m.email)}</td>
+                          <td>
+                            <span class="badge ${isOwner ? "badge-info" : m.role === "ADMIN" ? "badge-success" : "badge-warning"}">
+                              ${isOwner ? "ADMIN UTAMA" : esc(m.role)}
+                            </span>
+                          </td>
+                          <td class="helper-text">${esc(formatDateTime(m.createdAt))}</td>
+                          <td style="text-align:right;white-space:nowrap;">
+                            ${
+                              isOwner
+                                ? `<span class="helper-text">Dilindungi</span>`
+                                : `
+                                  <button class="btn btn-sm" data-action="edit-member" data-id="${esc(m.email)}">Edit</button>
+                                  <button class="btn btn-sm btn-danger-outline" data-action="delete-member" data-id="${esc(m.email)}">Hapus</button>
+                                `
+                            }
+                          </td>
+                        </tr>
+                      `;
+                    })
+                    .join("")}
+                </tbody>
+              </table>
+            `
+        }
+      </div>
+    </div>
+  `;
+}
+
+export function sortEntriesLatestFirst(entries) {
+  return [...entries].sort((a, b) => (toMillis(b.updatedAt) || toMillis(b.countedAt)) - (toMillis(a.updatedAt) || toMillis(a.countedAt)));
+}
