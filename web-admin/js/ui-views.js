@@ -832,7 +832,7 @@ export function renderMasterView(state) {
                     <th>Gudang</th>
                     <th>Location</th>
                     <th class="num">Qty Sistem</th>
-                    <th style="text-align:right;">Aksi</th>
+                    <th style="text-align:center;">Aksi</th>
                   </tr>
                 </thead>
                 <tbody>
