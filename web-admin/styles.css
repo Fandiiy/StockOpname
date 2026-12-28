@@ -1350,3 +1350,23 @@ tbody tr.row-selected:hover {
   color: var(--primary);
 }
 
+.date-filter-row {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 6px;
+}
+
+.input-compact {
+  padding: 6px 8px;
+  font-size: 12px;
+}
+
+.confirm-phrase-input {
+  border-color: var(--danger-border);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+

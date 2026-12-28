@@ -4,6 +4,7 @@
  * and MasterImportParser (6-column template + smart ERP header detection).
  */
 import {
+  APP_VERSION,
   computeSessionCounts,
   computeVariance,
   EPSILON,
@@ -13,6 +14,7 @@ import {
   parseSpreadsheetQty,
   roundQty,
   safeFileName,
+  sanitizeRowsForExcel,
   summarizeByItem
 } from "./utils.js";
 
@@ -148,9 +150,9 @@ export function exportSessionExcel(session, entries) {
   });
 
   const wb = XLSX.utils.book_new();
-  const ws1 = XLSX.utils.aoa_to_sheet(sheet1Rows);
-  const ws2 = XLSX.utils.aoa_to_sheet(sheet2Rows);
-  const ws3 = XLSX.utils.aoa_to_sheet(sheet3Rows);
+  const ws1 = XLSX.utils.aoa_to_sheet(sanitizeRowsForExcel(sheet1Rows));
+  const ws2 = XLSX.utils.aoa_to_sheet(sanitizeRowsForExcel(sheet2Rows));
+  const ws3 = XLSX.utils.aoa_to_sheet(sanitizeRowsForExcel(sheet3Rows));
   ws1["!cols"] = [{ wch: 32 }, { wch: 40 }];
   ws2["!cols"] = [
     { wch: 6 }, { wch: 18 }, { wch: 34 }, { wch: 9 }, { wch: 16 },
@@ -233,8 +235,8 @@ export function exportAllSessionsExcel(sessions, entriesBySessionMap) {
   });
 
   const wb = XLSX.utils.book_new();
-  const ws1 = XLSX.utils.aoa_to_sheet(summaryRows);
-  const ws2 = XLSX.utils.aoa_to_sheet(allEntryRows);
+  const ws1 = XLSX.utils.aoa_to_sheet(sanitizeRowsForExcel(summaryRows));
+  const ws2 = XLSX.utils.aoa_to_sheet(sanitizeRowsForExcel(allEntryRows));
   ws1["!cols"] = [
     { wch: 5 }, { wch: 12 }, { wch: 28 }, { wch: 16 }, { wch: 16 }, { wch: 16 },
     { wch: 10 }, { wch: 26 }, { wch: 10 }, { wch: 9 }, { wch: 9 }, { wch: 9 }, { wch: 10 }
@@ -281,7 +283,7 @@ export function exportMasterDataExcel(masterItems) {
     ]);
   });
   const wb = XLSX.utils.book_new();
-  const ws = XLSX.utils.aoa_to_sheet(rows);
+  const ws = XLSX.utils.aoa_to_sheet(sanitizeRowsForExcel(rows));
   ws["!cols"] = [{ wch: 16 }, { wch: 20 }, { wch: 36 }, { wch: 10 }, { wch: 16 }, { wch: 18 }];
   XLSX.utils.book_append_sheet(wb, ws, "Master Data");
   const fname = `MasterData_StokOpname_${new Date().toISOString().slice(0, 10)}.xlsx`;
@@ -414,4 +416,36 @@ export async function parseMasterFile(file, existingMasterItems = []) {
     matchedColumns,
     ignoredColumnCount: Math.max(0, headers.filter((h) => String(h).trim() !== "").length - matchedColumns.length)
   };
+}
+
+export function downloadWorkspaceBackupJson({ workspaceTitle, masterItems, sessions, entriesBySessionMap, members }) {
+  const payload = {
+    app: "StokOpname Web Admin",
+    appVersion: APP_VERSION,
+    exportedAt: new Date().toISOString(),
+    workspaceTitle: workspaceTitle || "Gudang Utama",
+    counts: {
+      masterItems: masterItems.length,
+      sessions: sessions.length,
+      members: members.length
+    },
+    masterItems,
+    sessions: sessions.map((s) => ({
+      ...s,
+      entries: entriesBySessionMap.get(s.id) || []
+    })),
+    members
+  };
+  const json = JSON.stringify(payload, null, 2);
+  const blob = new Blob([json], { type: "application/json;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  const fname = `Backup_StokOpname_${safeFileName(workspaceTitle || "workspace")}_${new Date().toISOString().slice(0, 10)}.json`;
+  a.href = url;
+  a.download = fname;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return fname;
 }

@@ -167,6 +167,39 @@ service cloud.firestore {
              isValidTimestamp(data.updatedAt);
     }
 
+    function isValidAuditLog(data) {
+      return data.action is string && data.action.size() >= 1 && data.action.size() <= 60 &&
+             data.category in ['SESSION', 'MASTER', 'MEMBER', 'WORKSPACE', 'BACKUP', 'ARCHIVE'] &&
+             data.target is string && data.target.size() <= 160 &&
+             data.detail is string && data.detail.size() <= 400 &&
+             hasVerifiedEmail() &&
+             data.actorEmail == userEmail() &&
+             data.actorRole in ['ADMIN_UTAMA', 'CO_ADMIN'] &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidArchivedSession(data) {
+      return isValidId(data.originalSessionId) &&
+             data.sessionDate is string && data.sessionDate.size() == 10 &&
+             data.sessionDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 100 &&
+             (!('warehouse' in data) || (data.warehouse is string && data.warehouse.size() <= 80)) &&
+             data.picCounter is string && data.picCounter.size() >= 1 && data.picCounter.size() <= 80 &&
+             data.picChecker is string && data.picChecker.size() >= 1 && data.picChecker.size() <= 80 &&
+             (!('notes' in data) || (data.notes is string && data.notes.size() <= 400)) &&
+             data.status in ['DRAFT', 'SELESAI'] &&
+             data.totalItems is int && data.totalItems >= 0 && data.totalItems <= 100000 &&
+             data.matchedItems is int && data.matchedItems >= 0 && data.matchedItems <= 100000 &&
+             data.varianceItems is int && data.varianceItems >= 0 && data.varianceItems <= 100000 &&
+             data.createdByRole in ['ADMIN', 'PIC'] &&
+             data.createdByEmail is string && data.createdByEmail.size() <= 120 &&
+             data.entryCount is int && data.entryCount >= 0 && data.entryCount <= 100000 &&
+             hasVerifiedEmail() &&
+             data.archivedByEmail == userEmail() &&
+             isValidTimestamp(data.archivedAt) &&
+             data.expiresAt is timestamp;
+    }
+
     // -1. Konfigurasi Satu Workspace Utama (Admin Default: muhamadirfandi09@gmail.com)
     match /app_config/primary_workspace {
       allow get: if isSignedIn();
@@ -356,6 +389,49 @@ service cloud.firestore {
                             isSessionCreator(workspaceId, sessionId) &&
                             sessionIsDraft(workspaceId, sessionId))
                          );
+      }
+    }
+
+    // 5. Log Aktivitas (Audit Trail) - Immutable / Append-Only untuk Admin & Co-Admin
+    match /users/{workspaceId}/audit_logs/{logId} {
+      allow get, list: if isAdmin(workspaceId);
+
+      allow create: if isAdmin(workspaceId) &&
+                       isValidId(logId) &&
+                       incoming().keys().hasAll(['action', 'category', 'target', 'detail', 'actorEmail', 'actorRole', 'createdAt']) &&
+                       incoming().keys().hasOnly(['action', 'category', 'target', 'detail', 'actorEmail', 'actorRole', 'createdAt']) &&
+                       isValidAuditLog(incoming());
+
+      allow update, delete: if false;
+    }
+
+    // 6. Arsip Sesi (Soft Delete / Sampah 30 Hari) - Hanya Admin & Co-Admin
+    match /users/{workspaceId}/archived_sessions/{archiveId} {
+      allow get, list: if isAdmin(workspaceId);
+
+      allow create: if isAdmin(workspaceId) &&
+                       isValidId(archiveId) &&
+                       incoming().keys().hasAll(['originalSessionId', 'sessionDate', 'title', 'picCounter', 'picChecker', 'status', 'totalItems', 'matchedItems', 'varianceItems', 'createdByRole', 'createdByEmail', 'entryCount', 'archivedByEmail', 'archivedAt', 'expiresAt']) &&
+                       incoming().keys().hasOnly(['originalSessionId', 'sessionDate', 'title', 'warehouse', 'picCounter', 'picChecker', 'notes', 'status', 'totalItems', 'matchedItems', 'varianceItems', 'createdByRole', 'createdByEmail', 'entryCount', 'archivedByEmail', 'archivedAt', 'expiresAt']) &&
+                       isValidArchivedSession(incoming());
+
+      allow update: if false;
+
+      allow delete: if isAdmin(workspaceId) && isValidId(archiveId);
+
+      match /entries/{entryId} {
+        allow get, list: if isAdmin(workspaceId) && isValidId(archiveId);
+
+        allow create: if isAdmin(workspaceId) &&
+                         isValidId(archiveId) &&
+                         isValidId(entryId) &&
+                         incoming().keys().hasAll(['masterItemId', 'itemCode', 'description', 'um', 'systemQty', 'actualQty', 'variance', 'countedAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['masterItemId', 'itemCode', 'description', 'um', 'location', 'gudang', 'systemQty', 'actualQty', 'variance', 'note', 'unlisted', 'countedAt', 'updatedAt']) &&
+                         isValidOpnameEntry(incoming());
+
+        allow update: if false;
+
+        allow delete: if isAdmin(workspaceId) && isValidId(archiveId) && isValidId(entryId);
       }
     }
   }

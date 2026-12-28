@@ -1007,3 +1007,124 @@ test("Unregistered Bob cannot read shared workspace, overwrite config, or create
     })
   );
 });
+
+// --- 7. Audit Logs (Immutable) & Archived Sessions (Soft Delete) ---
+test("Audit logs are append-only for Admins; archived sessions are Admin-only", async () => {
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    const past = new Date(Date.now() - 10000);
+    await db.doc("app_config/primary_workspace").set({
+      workspaceId: DEFAULT_ADMIN_UID,
+      workspaceTitle: "Gudang Utama",
+      updatedAt: past,
+    });
+    await db.doc(`users/${DEFAULT_ADMIN_UID}/members/${COADMIN_EMAIL}`).set({
+      email: COADMIN_EMAIL,
+      displayName: "Co-Admin",
+      role: "ADMIN",
+      workspaceTitle: "Gudang Utama",
+      addedByUid: DEFAULT_ADMIN_UID,
+      createdAt: past,
+      updatedAt: past,
+    });
+    await db.doc(`users/${DEFAULT_ADMIN_UID}/members/${PIC_EMAIL}`).set({
+      email: PIC_EMAIL,
+      displayName: "PIC",
+      role: "PIC",
+      workspaceTitle: "Gudang Utama",
+      addedByUid: DEFAULT_ADMIN_UID,
+      createdAt: past,
+      updatedAt: past,
+    });
+  });
+
+  const adminDb = testEnv.authenticatedContext(DEFAULT_ADMIN_UID, { email: DEFAULT_ADMIN_EMAIL, email_verified: true }).firestore();
+  const coAdminDb = testEnv.authenticatedContext(COADMIN_UID, { email: COADMIN_EMAIL, email_verified: true }).firestore();
+  const picDb = testEnv.authenticatedContext(PIC_UID, { email: PIC_EMAIL, email_verified: true }).firestore();
+
+  const past = new Date(Date.now() - 5000);
+  const future = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+
+  // Co-Admin CAN create and read audit_logs with their own actorEmail
+  await assertSucceeds(
+    coAdminDb.doc(`users/${DEFAULT_ADMIN_UID}/audit_logs/log_1`).set({
+      action: "SESSION_ARCHIVE",
+      category: "ARCHIVE",
+      target: "Opname Mei",
+      detail: "Sesi diarsipkan (5 baris).",
+      actorEmail: COADMIN_EMAIL,
+      actorRole: "CO_ADMIN",
+      createdAt: past,
+    })
+  );
+  await assertSucceeds(adminDb.doc(`users/${DEFAULT_ADMIN_UID}/audit_logs/log_1`).get());
+  await assertSucceeds(coAdminDb.doc(`users/${DEFAULT_ADMIN_UID}/audit_logs/log_1`).get());
+
+  // Audit logs CANNOT be spoofed, updated, deleted, or read by PIC
+  await assertFails(
+    coAdminDb.doc(`users/${DEFAULT_ADMIN_UID}/audit_logs/log_spoof`).set({
+      action: "SESSION_DELETE",
+      category: "SESSION",
+      target: "X",
+      detail: "Spoof",
+      actorEmail: DEFAULT_ADMIN_EMAIL,
+      actorRole: "ADMIN_UTAMA",
+      createdAt: past,
+    })
+  );
+  await assertFails(
+    adminDb.doc(`users/${DEFAULT_ADMIN_UID}/audit_logs/log_1`).update({ detail: "tampered" })
+  );
+  await assertFails(
+    adminDb.doc(`users/${DEFAULT_ADMIN_UID}/audit_logs/log_1`).delete()
+  );
+  await assertFails(picDb.doc(`users/${DEFAULT_ADMIN_UID}/audit_logs/log_1`).get());
+
+  // Co-Admin & Default Admin CAN create, read, and permanently delete archived_sessions + entries
+  await assertSucceeds(
+    coAdminDb.doc(`users/${DEFAULT_ADMIN_UID}/archived_sessions/arc_1`).set({
+      originalSessionId: "sess_old_1",
+      sessionDate: "2026-12-20",
+      title: "Opname Lama",
+      warehouse: "GDG-1",
+      picCounter: "Budi",
+      picChecker: "Irfan",
+      notes: "Arsip uji",
+      status: "SELESAI",
+      totalItems: 1,
+      matchedItems: 1,
+      varianceItems: 0,
+      createdByRole: "PIC",
+      createdByEmail: PIC_EMAIL,
+      entryCount: 1,
+      archivedByEmail: COADMIN_EMAIL,
+      archivedAt: past,
+      expiresAt: future,
+    })
+  );
+  await assertSucceeds(
+    coAdminDb.doc(`users/${DEFAULT_ADMIN_UID}/archived_sessions/arc_1/entries/en_1`).set({
+      masterItemId: "item_1",
+      itemCode: "ITM-001",
+      description: "Barang Uji",
+      um: "Pcs",
+      systemQty: 10,
+      actualQty: 10,
+      variance: 0,
+      countedAt: past,
+      updatedAt: past,
+    })
+  );
+  await assertSucceeds(adminDb.doc(`users/${DEFAULT_ADMIN_UID}/archived_sessions/arc_1`).get());
+  await assertFails(picDb.doc(`users/${DEFAULT_ADMIN_UID}/archived_sessions/arc_1`).get());
+  await assertFails(
+    adminDb.doc(`users/${DEFAULT_ADMIN_UID}/archived_sessions/arc_1`).update({ title: "Ubah" })
+  );
+  await assertSucceeds(
+    adminDb.doc(`users/${DEFAULT_ADMIN_UID}/archived_sessions/arc_1/entries/en_1`).delete()
+  );
+  await assertSucceeds(
+    adminDb.doc(`users/${DEFAULT_ADMIN_UID}/archived_sessions/arc_1`).delete()
+  );
+});
+

@@ -4,6 +4,7 @@
  */
 import { isDefaultAdminEmail } from "./firebase-service.js";
 import {
+  APP_VERSION,
   EPSILON,
   esc,
   formatDateTime,
@@ -74,9 +75,13 @@ export function renderAuthScreen({ configMeta, errorMsg, loadingConfig, needsCon
               <button class="btn btn-google" data-action="sign-in" ${loadingConfig ? "disabled" : ""}>
                 Masuk dengan Google
               </button>
-              <div style="display:flex;justify-content:space-between;align-items:center;">
-                <span class="helper-text">Sumber config: ${esc(configMeta.source || "otomatis")}</span>
-                <button class="btn btn-sm" data-action="open-config">Ubah Config</button>
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                <span class="helper-text">Versi v${esc(APP_VERSION)} • ${configMeta.source === "firebase-config.js" ? "Konfigurasi Produksi Aktif" : `Sumber config: ${esc(configMeta.source || "otomatis")}`}</span>
+                ${
+                  configMeta.source === "firebase-config.js"
+                    ? `<span class="badge badge-success">Terkoneksi Aman</span>`
+                    : `<button class="btn btn-sm" data-action="open-config">Ubah Config</button>`
+                }
               </div>
             `
         }
@@ -119,7 +124,11 @@ export function renderAppShell(state, bodyHtml) {
     },
     reports: {
       title: "Ekspor Laporan & Sinkronisasi",
-      sub: "Unduh laporan Excel per sesi/gabungan, cetak label massal & kelola workspace"
+      sub: "Unduh laporan Excel, backup JSON, cetak label massal & kelola workspace"
+    },
+    audit: {
+      title: "Audit Log & Arsip Sesi",
+      sub: "Riwayat aktivitas keamanan (immutable) dan pemulihan sesi yang diarsipkan (30 hari)"
     }
   }[state.activeTab] || {
     title: "StokOpname Web Admin",
@@ -147,6 +156,7 @@ export function renderAppShell(state, bodyHtml) {
     master: `<svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg>`,
     reports: `<svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/><path d="M12 18v-6"/><path d="m9 15 3 3 3-3"/></svg>`,
     members: `<svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>`,
+    audit: `<svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><path d="m9 12 2 2 4-4"/></svg>`,
     collapse: collapsed
       ? `<svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>`
       : `<svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>`,
@@ -194,6 +204,10 @@ export function renderAppShell(state, bodyHtml) {
           <button class="nav-btn ${state.activeTab === "members" ? "active" : ""}" data-tab="members" title="Akun Tim (${state.members.length})" aria-label="Akun Tim">
             <span class="nav-btn-left">${icons.members}<span class="nav-label">Akun Tim</span></span>
             <span class="nav-count">${state.members.length}</span>
+          </button>
+          <button class="nav-btn ${state.activeTab === "audit" ? "active" : ""}" data-tab="audit" title="Audit & Arsip (${state.archivedSessions.length} arsip)" aria-label="Audit & Arsip">
+            <span class="nav-btn-left">${icons.audit}<span class="nav-label">Audit &amp; Arsip</span></span>
+            <span class="nav-count">${state.archivedSessions.length > 0 ? `${state.archivedSessions.length} Arsip` : state.auditLogs.length}</span>
           </button>
         </nav>
         <div class="user-box">
@@ -243,6 +257,8 @@ export function renderAppShell(state, bodyHtml) {
           <div class="footer-right">
             <span>Proyek: <span class="mono">${esc(state.configMeta.projectId)}</span></span>
             <span class="footer-sep">•</span>
+            <span class="mono">v${esc(APP_VERSION)}</span>
+            <span class="footer-sep">•</span>
             <span>${state.isFromCache ? "Mode Cache Lokal" : "Tersinkronisasi Real-Time"}</span>
           </div>
         </footer>
@@ -259,18 +275,31 @@ export function renderDashboardView(state) {
   const activeMatched = activeSummaries.filter((s) => !s.unlisted && isZeroQty(s.netVariance)).length;
   const activeVariance = activeSummaries.filter((s) => !s.unlisted && !isZeroQty(s.netVariance)).length;
 
-  const filteredSessions = state.sessions.filter((s) => {
-    if (state.sessionStatusFilter !== "ALL" && s.status !== state.sessionStatusFilter) return false;
-    return matchesWildcardQuery(
-      state.sessionSearch,
-      s.title,
-      s.warehouse,
-      s.picCounter,
-      s.picChecker,
-      s.createdByEmail,
-      s.sessionDate
-    );
-  });
+  const filteredSessions = state.sessions
+    .filter((s) => {
+      if (state.sessionStatusFilter !== "ALL" && s.status !== state.sessionStatusFilter) return false;
+      const d = String(s.sessionDate || "");
+      if (state.sessionDateFrom && (!d || d < state.sessionDateFrom)) return false;
+      if (state.sessionDateTo && (!d || d > state.sessionDateTo)) return false;
+      return matchesWildcardQuery(
+        state.sessionSearch,
+        s.title,
+        s.warehouse,
+        s.picCounter,
+        s.picChecker,
+        s.createdByEmail,
+        s.sessionDate
+      );
+    })
+    .sort((a, b) => {
+      const sort = state.sessionSort || "created_desc";
+      if (sort === "created_asc") return toMillis(a.createdAt) - toMillis(b.createdAt);
+      if (sort === "date_desc") return String(b.sessionDate || "").localeCompare(String(a.sessionDate || ""));
+      if (sort === "date_asc") return String(a.sessionDate || "").localeCompare(String(b.sessionDate || ""));
+      if (sort === "title_asc") return String(a.title || "").localeCompare(String(b.title || ""), "id");
+      if (sort === "variance_desc") return (b.varianceItems || 0) - (a.varianceItems || 0);
+      return toMillis(b.createdAt) - toMillis(a.createdAt);
+    });
 
   const selectedSession = state.sessions.find((s) => s.id === state.selectedSessionId) || null;
 
@@ -313,6 +342,26 @@ export function renderDashboardView(state) {
         </div>
         <div class="card-body" style="padding-bottom:10px;border-bottom:1px solid var(--border);display:flex;flex-direction:column;gap:8px;">
           <input class="input" type="search" placeholder="Cari sesi (pakai *)…" value="${esc(state.sessionSearch)}" data-bind="sessionSearch" />
+          <div class="date-filter-row">
+            <input class="input input-compact" type="date" value="${esc(state.sessionDateFrom || "")}" data-bind="sessionDateFrom" title="Dari tanggal opname" aria-label="Dari tanggal opname" />
+            <span class="helper-text">s/d</span>
+            <input class="input input-compact" type="date" value="${esc(state.sessionDateTo || "")}" data-bind="sessionDateTo" title="Sampai tanggal opname" aria-label="Sampai tanggal opname" />
+          </div>
+          <div class="toolbar" style="justify-content:space-between;">
+            <select class="select input-compact" data-bind="sessionSort" aria-label="Urutkan sesi" style="flex:1;">
+              <option value="created_desc" ${!state.sessionSort || state.sessionSort === "created_desc" ? "selected" : ""}>Urut: Terbaru dibuat</option>
+              <option value="created_asc" ${state.sessionSort === "created_asc" ? "selected" : ""}>Urut: Terlama dibuat</option>
+              <option value="date_desc" ${state.sessionSort === "date_desc" ? "selected" : ""}>Urut: Tanggal terbaru</option>
+              <option value="date_asc" ${state.sessionSort === "date_asc" ? "selected" : ""}>Urut: Tanggal terlama</option>
+              <option value="title_asc" ${state.sessionSort === "title_asc" ? "selected" : ""}>Urut: Judul A–Z</option>
+              <option value="variance_desc" ${state.sessionSort === "variance_desc" ? "selected" : ""}>Urut: Selisih terbanyak</option>
+            </select>
+            ${
+              state.sessionSearch || state.sessionDateFrom || state.sessionDateTo || (state.sessionSort && state.sessionSort !== "created_desc")
+                ? `<button class="btn btn-sm" data-action="reset-session-filters">Reset</button>`
+                : ""
+            }
+          </div>
           <div class="tabs">
             <button class="tab-btn ${state.sessionStatusFilter === "ALL" ? "active" : ""}" data-session-filter="ALL">Semua (${state.sessions.length})</button>
             <button class="tab-btn ${state.sessionStatusFilter === "DRAFT" ? "active" : ""}" data-session-filter="DRAFT">Draft (${draftSessions.length})</button>
@@ -437,6 +486,7 @@ function renderSessionDetailCard(state, session, summaries, matchedCount, varian
         </div>
         <div class="toolbar">
           ${canEdit ? `<button class="btn btn-sm" data-action="edit-session" data-id="${esc(session.id)}">Edit Sesi</button>` : ""}
+          <button class="btn btn-sm" data-action="print-berita-acara" data-id="${esc(session.id)}">Berita Acara / PDF</button>
           <button class="btn btn-sm" data-action="export-active-session">Ekspor Excel (.xlsx)</button>
           ${
             isDraft
@@ -445,7 +495,7 @@ function renderSessionDetailCard(state, session, summaries, matchedCount, varian
               ? `<button class="btn btn-sm" data-action="reopen-session" data-id="${esc(session.id)}">Buka Kembali</button>`
               : ""
           }
-          <button class="btn btn-sm btn-danger-outline" data-action="delete-session" data-id="${esc(session.id)}">Hapus</button>
+          <button class="btn btn-sm btn-danger-outline" data-action="delete-session" data-id="${esc(session.id)}">Arsip / Hapus</button>
         </div>
       </div>
 
@@ -725,6 +775,24 @@ function renderUncountedTable(items, canEdit = false) {
   `;
 }
 
+export function getSortedFilteredMasterItems(state) {
+  const filtered = state.masterItems.filter((m) => {
+    if (state.masterGudang && String(m.gudang || "").trim().toLowerCase() !== state.masterGudang.toLowerCase()) return false;
+    if (state.masterLocation && String(m.location || "").trim().toLowerCase() !== state.masterLocation.toLowerCase()) return false;
+    return matchesWildcardQuery(state.masterSearch, m.itemCode, m.description, m.gudang, m.location, m.um);
+  });
+  const sort = state.masterSort || "code_asc";
+  return [...filtered].sort((a, b) => {
+    if (sort === "code_desc") return String(b.itemCode || "").localeCompare(String(a.itemCode || ""), "id");
+    if (sort === "desc_asc") return String(a.description || "").localeCompare(String(b.description || ""), "id");
+    if (sort === "gudang_asc") return String(a.gudang || "").localeCompare(String(b.gudang || ""), "id");
+    if (sort === "location_asc") return String(a.location || "").localeCompare(String(b.location || ""), "id");
+    if (sort === "qty_desc") return Number(b.qty || 0) - Number(a.qty || 0);
+    if (sort === "qty_asc") return Number(a.qty || 0) - Number(b.qty || 0);
+    return String(a.itemCode || "").localeCompare(String(b.itemCode || ""), "id");
+  });
+}
+
 export function renderMasterView(state) {
   const availableGudang = uniqueSorted(state.masterItems.map((m) => m.gudang));
   const availableLocations = uniqueSorted(
@@ -733,11 +801,7 @@ export function renderMasterView(state) {
       .map((m) => m.location)
   );
 
-  const filtered = state.masterItems.filter((m) => {
-    if (state.masterGudang && String(m.gudang || "").trim().toLowerCase() !== state.masterGudang.toLowerCase()) return false;
-    if (state.masterLocation && String(m.location || "").trim().toLowerCase() !== state.masterLocation.toLowerCase()) return false;
-    return matchesWildcardQuery(state.masterSearch, m.itemCode, m.description, m.gudang, m.location, m.um);
-  });
+  const filtered = getSortedFilteredMasterItems(state);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const page = Math.min(Math.max(1, state.masterPage), totalPages);
@@ -786,8 +850,17 @@ export function renderMasterView(state) {
             <option value="">Semua Location</option>
             ${availableLocations.map((l) => `<option value="${esc(l)}" ${state.masterLocation === l ? "selected" : ""}>${esc(l)}</option>`).join("")}
           </select>
+          <select class="select" data-bind="masterSort" aria-label="Urutkan master barang">
+            <option value="code_asc" ${!state.masterSort || state.masterSort === "code_asc" ? "selected" : ""}>Urut: Item Code A–Z</option>
+            <option value="code_desc" ${state.masterSort === "code_desc" ? "selected" : ""}>Urut: Item Code Z–A</option>
+            <option value="desc_asc" ${state.masterSort === "desc_asc" ? "selected" : ""}>Urut: Deskripsi A–Z</option>
+            <option value="gudang_asc" ${state.masterSort === "gudang_asc" ? "selected" : ""}>Urut: Gudang A–Z</option>
+            <option value="location_asc" ${state.masterSort === "location_asc" ? "selected" : ""}>Urut: Location A–Z</option>
+            <option value="qty_desc" ${state.masterSort === "qty_desc" ? "selected" : ""}>Urut: Qty Terbesar</option>
+            <option value="qty_asc" ${state.masterSort === "qty_asc" ? "selected" : ""}>Urut: Qty Terkecil</option>
+          </select>
           ${
-            state.masterSearch || state.masterGudang || state.masterLocation
+            state.masterSearch || state.masterGudang || state.masterLocation || (state.masterSort && state.masterSort !== "code_asc")
               ? `<button class="btn btn-sm" data-action="reset-master-filters">Reset</button>`
               : ""
           }
@@ -1040,6 +1113,13 @@ export function renderReportsSyncView(state) {
           <button class="btn" data-action="print-all-labels" ${state.masterItems.length === 0 ? "disabled" : ""}>Cetak Semua Label (${state.masterItems.length})</button>
         </div>
       </div>
+      <div class="card">
+        <div class="card-header"><h3>Backup Lengkap Workspace</h3></div>
+        <div class="card-body" style="display:flex;flex-direction:column;gap:8px;">
+          <p class="helper-text" style="margin:0;">Unduh arsip cadangan seluruh Master Data, Sesi Opname beserta detail baris, dan Akun Tim dalam satu file JSON.</p>
+          <button class="btn" data-action="backup-workspace-json">Unduh Backup Lengkap (.json)</button>
+        </div>
+      </div>
     </div>
 
     <div class="card">
@@ -1105,6 +1185,151 @@ export function renderReportsSyncView(state) {
           <button class="btn btn-danger-outline" data-action="delete-all-master" ${state.masterItems.length === 0 ? "disabled" : ""}>Hapus Semua Master Barang (${state.masterItems.length})</button>
         </div>
       </div>
+    </div>
+  `;
+}
+
+export function renderAuditArchiveView(state) {
+  const subTab = state.auditSubTab || "audit";
+  const category = state.auditCategoryFilter || "ALL";
+  const filteredLogs = state.auditLogs.filter((l) => {
+    if (category !== "ALL" && l.category !== category) return false;
+    return matchesWildcardQuery(state.auditSearch || "", l.action, l.target, l.detail, l.actorEmail, l.category);
+  });
+
+  const catBadge = (cat) => {
+    if (cat === "ARCHIVE") return "badge-warning";
+    if (cat === "SESSION") return "badge-info";
+    if (cat === "MASTER") return "badge-success";
+    if (cat === "MEMBER") return "badge-neutral";
+    if (cat === "BACKUP") return "badge-success";
+    return "badge-neutral";
+  };
+
+  return `
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h3>Keamanan, Audit &amp; Arsip</h3>
+          <div class="helper-text">Semua log bersifat immutable (tidak dapat diubah atau dihapus) • Arsip sesi disimpan 30 hari sebelum dibersihkan.</div>
+        </div>
+        <div class="tabs">
+          <button class="tab-btn ${subTab === "audit" ? "active" : ""}" data-audit-tab="audit">Audit Log (${state.auditLogs.length})</button>
+          <button class="tab-btn ${subTab === "archive" ? "active" : ""}" data-audit-tab="archive">Arsip Sesi (${state.archivedSessions.length})</button>
+        </div>
+      </div>
+      ${
+        subTab === "audit"
+          ? `
+            <div class="card-body" style="border-bottom:1px solid var(--border);">
+              <div class="toolbar">
+                <input class="input input-search" type="search" placeholder="Cari aktor, target, atau aktivitas…" value="${esc(state.auditSearch || "")}" data-bind="auditSearch" />
+                <select class="select" data-bind="auditCategoryFilter" aria-label="Filter kategori log">
+                  <option value="ALL" ${category === "ALL" ? "selected" : ""}>Semua Kategori</option>
+                  <option value="SESSION" ${category === "SESSION" ? "selected" : ""}>Sesi Opname</option>
+                  <option value="ARCHIVE" ${category === "ARCHIVE" ? "selected" : ""}>Arsip / Sampah</option>
+                  <option value="MASTER" ${category === "MASTER" ? "selected" : ""}>Master Data</option>
+                  <option value="MEMBER" ${category === "MEMBER" ? "selected" : ""}>Akun Tim</option>
+                  <option value="WORKSPACE" ${category === "WORKSPACE" ? "selected" : ""}>Workspace</option>
+                  <option value="BACKUP" ${category === "BACKUP" ? "selected" : ""}>Backup</option>
+                </select>
+              </div>
+            </div>
+            <div class="table-wrap">
+              ${
+                filteredLogs.length === 0
+                  ? `<div class="empty-state"><strong>Belum ada riwayat aktivitas</strong><span>Aktivitas penting seperti hapus, arsip, impor master, ubah tim, dan backup akan otomatis tercatat di sini.</span></div>`
+                  : `
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Waktu</th>
+                          <th>Aktor</th>
+                          <th>Kategori</th>
+                          <th>Aksi</th>
+                          <th>Target</th>
+                          <th>Detail</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        ${filteredLogs
+                          .map(
+                            (l) => `
+                            <tr>
+                              <td class="mono" style="white-space:nowrap;">${esc(formatDateTime(l.createdAt))}</td>
+                              <td>
+                                <div style="font-weight:600;">${esc(l.actorEmail || "-")}</div>
+                                <div class="helper-text">${l.actorRole === "ADMIN_UTAMA" ? "Admin Utama" : "Co-Admin"}</div>
+                              </td>
+                              <td><span class="badge ${catBadge(l.category)}">${esc(l.category || "-")}</span></td>
+                              <td class="mono" style="font-weight:600;">${esc(l.action || "-")}</td>
+                              <td>${esc(l.target || "-")}</td>
+                              <td class="helper-text">${esc(l.detail || "-")}</td>
+                            </tr>
+                          `
+                          )
+                          .join("")}
+                      </tbody>
+                    </table>
+                  `
+              }
+            </div>
+          `
+          : `
+            <div class="table-wrap">
+              ${
+                state.archivedSessions.length === 0
+                  ? `<div class="empty-state"><strong>Arsip sesi kosong</strong><span>Sesi yang diarsipkan akan tersimpan aman di sini dan dapat dipulihkan kembali.</span></div>`
+                  : `
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Judul Sesi</th>
+                          <th>Tanggal</th>
+                          <th>Gudang</th>
+                          <th>Counter / Checker</th>
+                          <th class="num">Baris</th>
+                          <th>Diarsipkan Oleh</th>
+                          <th>Masa Simpan</th>
+                          <th style="text-align:center;">Aksi</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        ${state.archivedSessions
+                          .map(
+                            (a) => `
+                            <tr>
+                              <td>
+                                <div style="font-weight:700;">${esc(a.title)}</div>
+                                <div class="helper-text">Status awal: ${esc(a.status)} • Pembuat: ${esc(a.createdByEmail || "-")}</div>
+                              </td>
+                              <td class="mono">${esc(formatIsoDate(a.sessionDate))}</td>
+                              <td>${esc(a.warehouse || "-")}</td>
+                              <td>
+                                <div>${esc(a.picCounter || "-")}</div>
+                                <div class="helper-text">Checker: ${esc(a.picChecker || "-")}</div>
+                              </td>
+                              <td class="num mono">${a.entryCount ?? 0}</td>
+                              <td>
+                                <div>${esc(a.archivedByEmail || "-")}</div>
+                                <div class="helper-text">${esc(formatDateTime(a.archivedAt))}</div>
+                              </td>
+                              <td class="helper-text">s/d ${esc(formatDateTime(a.expiresAt))}</td>
+                              <td style="text-align:center;white-space:nowrap;">
+                                <button class="btn btn-sm btn-primary" data-action="restore-archived-session" data-id="${esc(a.id)}">Pulihkan</button>
+                                <button class="btn btn-sm btn-danger-outline" data-action="delete-archived-session" data-id="${esc(a.id)}">Hapus Permanen</button>
+                              </td>
+                            </tr>
+                          `
+                          )
+                          .join("")}
+                      </tbody>
+                    </table>
+                  `
+              }
+            </div>
+          `
+      }
     </div>
   `;
 }

@@ -9,6 +9,7 @@ import {
   openPrintLabelsWindow
 } from "./barcode.js";
 import {
+  downloadWorkspaceBackupJson,
   exportAllSessionsExcel,
   exportMasterDataExcel,
   exportMasterTemplateExcel,
@@ -18,6 +19,7 @@ import {
 import {
   addMasterEntry,
   addUnlistedEntry,
+  archiveSessionWithEntries,
   clearWebConfig,
   createOpnameSession,
   deleteAllMasterItems,
@@ -30,15 +32,20 @@ import {
   getStoredWebConfig,
   importMasterItemsBatch,
   initFirebase,
+  permanentlyDeleteArchivedSession,
+  recordAuditLog,
   removeWorkspaceMember,
   reopenSession,
   resolveAdminWorkspace,
   resolveFirebaseConfig,
+  restoreArchivedSession,
   saveMasterItem,
   saveWebConfig,
   saveWorkspaceMember,
   signInWithGoogle,
   signOutUser,
+  subscribeArchivedSessions,
+  subscribeAuditLogs,
   subscribeAuth,
   subscribeMasterItems,
   subscribeMembers,
@@ -48,8 +55,11 @@ import {
   updateOpnameSession,
   updateWorkspaceTitle
 } from "./firebase-service.js";
+import { openBeritaAcaraPrintWindow } from "./report-print.js";
 import {
+  getSortedFilteredMasterItems,
   renderAppShell,
+  renderAuditArchiveView,
   renderAuthScreen,
   renderDashboardView,
   renderDeniedScreen,
@@ -97,6 +107,8 @@ const state = {
   masterItems: [],
   sessions: [],
   members: [],
+  auditLogs: [],
+  archivedSessions: [],
 
   selectedSessionId: null,
   activeEntries: [],
@@ -104,6 +116,9 @@ const state = {
   flashEntryIds: new Set(),
 
   sessionSearch: "",
+  sessionDateFrom: "",
+  sessionDateTo: "",
+  sessionSort: "created_desc",
   sessionStatusFilter: "ALL",
   entryViewMode: "lines",
   entrySearch: "",
@@ -114,8 +129,13 @@ const state = {
   masterSearch: "",
   masterGudang: "",
   masterLocation: "",
+  masterSort: "code_asc",
   masterPage: 1,
-  selectedMasterIds: new Set()
+  selectedMasterIds: new Set(),
+
+  auditSubTab: "audit",
+  auditSearch: "",
+  auditCategoryFilter: "ALL"
 };
 
 let unsubs = [];
@@ -197,6 +217,106 @@ function openConfirmModal({ title, message, confirmLabel = "Lanjutkan", danger =
   });
 }
 
+function logAudit(payload) {
+  return recordAuditLog(state.workspaceId, state.user, state.isDefaultAdmin, payload);
+}
+
+function openTypedConfirmModal({ title, message, phrase = "HAPUS", confirmLabel = "Konfirmasi Hapus", onConfirm }) {
+  openModal({
+    title,
+    bodyHtml: `
+      <div class="error-box" style="margin-bottom:4px;">${esc(message)}</div>
+      <div class="field">
+        <label>Ketik <strong class="mono">${esc(phrase)}</strong> untuk mengonfirmasi tindakan permanen ini:</label>
+        <input class="input mono confirm-phrase-input" id="typed-confirm-input" autocomplete="off" placeholder="${esc(phrase)}" />
+      </div>
+    `,
+    footerHtml: `
+      <button class="btn" data-modal-close>Batal</button>
+      <button class="btn btn-danger" id="typed-confirm-btn" disabled>${esc(confirmLabel)}</button>
+    `
+  });
+  const input = document.getElementById("typed-confirm-input");
+  const btn = document.getElementById("typed-confirm-btn");
+  input?.focus();
+  input?.addEventListener("input", () => {
+    if (btn) btn.disabled = input.value.trim().toUpperCase() !== phrase.toUpperCase();
+  });
+  btn?.addEventListener("click", async () => {
+    if (!input || input.value.trim().toUpperCase() !== phrase.toUpperCase()) return;
+    btn.disabled = true;
+    try {
+      await onConfirm();
+      closeModal();
+    } catch (err) {
+      toast(err.message || "Gagal memproses tindakan.", "error");
+      btn.disabled = false;
+    }
+  });
+}
+
+function openSessionArchiveOrDeleteModal(session) {
+  openModal({
+    title: "Arsipkan atau Hapus Sesi?",
+    bodyHtml: `
+      <p style="margin:0;color:var(--text-muted);">
+        Pilih tindakan untuk sesi <strong>${esc(session.title)}</strong>:
+      </p>
+      <div class="hint-box">
+        <strong>Arsipkan (Direkomendasikan):</strong> Memindahkan sesi beserta seluruh baris hitungannya ke tab <strong>Audit &amp; Arsip</strong> selama 30 hari dan dapat dipulihkan kapan saja.
+      </div>
+      <div class="error-box">
+        <strong>Hapus Permanen:</strong> Menghapus sesi dan semua barisnya langsung tanpa bisa dipulihkan.
+      </div>
+    `,
+    footerHtml: `
+      <button class="btn" data-modal-close>Batal</button>
+      <button class="btn btn-danger-outline" id="btn-session-perm-delete">Hapus Permanen</button>
+      <button class="btn btn-primary" id="btn-session-archive">Arsipkan (Aman 30 Hari)</button>
+    `
+  });
+  document.getElementById("btn-session-archive")?.addEventListener("click", async () => {
+    const btn = document.getElementById("btn-session-archive");
+    const permBtn = document.getElementById("btn-session-perm-delete");
+    if (btn) btn.disabled = true;
+    if (permBtn) permBtn.disabled = true;
+    try {
+      const res = await archiveSessionWithEntries(state.workspaceId, session, state.user);
+      await logAudit({
+        action: "SESSION_ARCHIVE",
+        category: "ARCHIVE",
+        target: session.title,
+        detail: `Diarsipkan ke sampah 30 hari (${res.entryCount} baris).`
+      });
+      closeModal();
+      toast(`Sesi "${session.title}" dipindahkan ke Arsip (30 hari).`, "success");
+    } catch (err) {
+      toast(err.message || "Gagal mengarsipkan sesi.", "error");
+      if (btn) btn.disabled = false;
+      if (permBtn) permBtn.disabled = false;
+    }
+  });
+  document.getElementById("btn-session-perm-delete")?.addEventListener("click", async () => {
+    closeModal();
+    openTypedConfirmModal({
+      title: "Hapus Permanen Sesi Opname?",
+      message: `Sesi "${session.title}" akan dihapus PERMANEN tanpa masuk Arsip dan tidak dapat dipulihkan.`,
+      phrase: "HAPUS",
+      confirmLabel: "Hapus Permanen",
+      onConfirm: async () => {
+        await deleteSessionWithEntries(state.workspaceId, session.id);
+        await logAudit({
+          action: "SESSION_DELETE_PERMANENT",
+          category: "SESSION",
+          target: session.title,
+          detail: "Sesi dihapus permanen tanpa arsip."
+        });
+        toast(`Sesi "${session.title}" dihapus permanen.`, "success");
+      }
+    });
+  });
+}
+
 function render() {
   const activeEl = document.activeElement;
   const focusBind = activeEl?.dataset?.bind || null;
@@ -234,6 +354,8 @@ function render() {
       ? renderReportsSyncView(state)
       : state.activeTab === "members"
       ? renderMembersView(state)
+      : state.activeTab === "audit"
+      ? renderAuditArchiveView(state)
       : renderDashboardView(state);
 
   appRoot.innerHTML = renderAppShell(state, bodyHtml);
@@ -346,6 +468,28 @@ function startWorkspaceStreams() {
       (err) => toast(`Error Akun Tim: ${err.message}`, "error")
     )
   );
+
+  unsubs.push(
+    subscribeAuditLogs(
+      state.workspaceId,
+      (items) => {
+        state.auditLogs = items;
+        if (state.activeTab === "audit") render();
+      },
+      (err) => console.warn("Audit log subscription error:", err?.message || err)
+    )
+  );
+
+  unsubs.push(
+    subscribeArchivedSessions(
+      state.workspaceId,
+      (items) => {
+        state.archivedSessions = items;
+        render();
+      },
+      (err) => console.warn("Archive subscription error:", err?.message || err)
+    )
+  );
 }
 
 // --- Modals ---
@@ -447,11 +591,7 @@ function openConfigModal() {
 }
 
 function getFilteredMasterItems() {
-  return state.masterItems.filter((m) => {
-    if (state.masterGudang && String(m.gudang || "").trim().toLowerCase() !== state.masterGudang.toLowerCase()) return false;
-    if (state.masterLocation && String(m.location || "").trim().toLowerCase() !== state.masterLocation.toLowerCase()) return false;
-    return matchesWildcardQuery(state.masterSearch, m.itemCode, m.description, m.gudang, m.location, m.um);
-  });
+  return getSortedFilteredMasterItems(state);
 }
 
 function getActiveSession() {
@@ -537,10 +677,22 @@ function openSessionFormModal(existing = null) {
       };
       if (existing) {
         await updateOpnameSession(state.workspaceId, existing.id, draft);
+        logAudit({
+          action: "SESSION_UPDATE",
+          category: "SESSION",
+          target: draft.title,
+          detail: `Metadata sesi diperbarui (${draft.sessionDate}).`
+        });
         closeModal();
         toast("Info sesi opname diperbarui.", "success");
       } else {
         const newId = await createOpnameSession(state.workspaceId, state.user, draft);
+        logAudit({
+          action: "SESSION_CREATE",
+          category: "SESSION",
+          target: draft.title,
+          detail: `Sesi baru dibuat (${draft.sessionDate}, Gudang: ${draft.warehouse || "-"}).`
+        });
         state.activeTab = "dashboard";
         state.selectedSessionId = newId;
         state.entryGudang = "";
@@ -1192,8 +1344,15 @@ function openWorkspaceTitleModal() {
     const btn = document.getElementById("ws-save");
     btn.disabled = true;
     try {
+      const prevTitle = state.workspaceTitle;
       const updated = await updateWorkspaceTitle(state.workspaceId, document.getElementById("ws-title").value);
       state.workspaceTitle = updated;
+      logAudit({
+        action: "WORKSPACE_RENAME",
+        category: "WORKSPACE",
+        target: updated,
+        detail: `Diubah dari "${prevTitle}" menjadi "${updated}".`
+      });
       closeModal();
       toast("Nama workspace berhasil diperbarui.", "success");
       render();
@@ -1276,6 +1435,12 @@ function openMasterFormModal(existing = null, prefillCode = "") {
         },
         existing?.id || null
       );
+      logAudit({
+        action: existing ? "MASTER_UPDATE" : "MASTER_CREATE",
+        category: "MASTER",
+        target: itemCode,
+        detail: `${document.getElementById("m-desc").value.trim()} (Qty: ${formatQty(qtyVal)}).`
+      });
       closeModal();
       toast(existing ? "Master barang diperbarui." : "Master barang ditambahkan.", "success");
     } catch (err) {
@@ -1357,6 +1522,12 @@ function openImportMasterModal() {
           progFill.style.width = `${pct}%`;
         }
       );
+      logAudit({
+        action: "MASTER_IMPORT",
+        category: "MASTER",
+        target: parsedResult.fileName,
+        detail: `${res.created} barang baru, ${res.updated} diperbarui.`
+      });
       closeModal();
       toast(`Impor selesai: ${res.created} barang baru, ${res.updated} diperbarui.`, "success");
     } catch (err) {
@@ -1407,6 +1578,14 @@ function openMemberFormModal(existing = null) {
         },
         Boolean(existing)
       );
+      const memEmail = existing ? existing.email : document.getElementById("mem-email").value.trim().toLowerCase();
+      const memRole = document.getElementById("mem-role").value;
+      logAudit({
+        action: existing ? "MEMBER_UPDATE" : "MEMBER_ADD",
+        category: "MEMBER",
+        target: memEmail,
+        detail: `Role: ${memRole}, Nama: ${document.getElementById("mem-name").value.trim()}.`
+      });
       closeModal();
       toast(existing ? "Data akun diperbarui." : "Akun berhasil ditambahkan & siap login di Android.", "success");
     } catch (err) {
@@ -1449,6 +1628,12 @@ document.addEventListener("click", async (e) => {
     return;
   }
 
+  if (target.dataset.auditTab) {
+    state.auditSubTab = target.dataset.auditTab;
+    render();
+    return;
+  }
+
   if (target.dataset.selectSession) {
     state.selectedSessionId = target.dataset.selectSession;
     state.entryGudang = "";
@@ -1485,6 +1670,8 @@ document.addEventListener("click", async (e) => {
         state.workspaceId = null;
         state.selectedSessionId = null;
         state.activeEntries = [];
+        state.auditLogs = [];
+        state.archivedSessions = [];
         render();
         break;
       case "toggle-sidebar":
@@ -1572,6 +1759,14 @@ document.addEventListener("click", async (e) => {
         });
         break;
       }
+      case "reset-session-filters":
+        state.sessionSearch = "";
+        state.sessionDateFrom = "";
+        state.sessionDateTo = "";
+        state.sessionSort = "created_desc";
+        state.sessionStatusFilter = "ALL";
+        render();
+        break;
       case "reset-entry-filters":
         state.entrySearch = "";
         state.entryGudang = "";
@@ -1583,6 +1778,7 @@ document.addEventListener("click", async (e) => {
         state.masterSearch = "";
         state.masterGudang = "";
         state.masterLocation = "";
+        state.masterSort = "code_asc";
         state.masterPage = 1;
         render();
         break;
@@ -1594,6 +1790,16 @@ document.addEventListener("click", async (e) => {
         state.masterPage += 1;
         render();
         break;
+      case "print-berita-acara": {
+        const s = state.sessions.find((x) => x.id === target.dataset.id) || getActiveSession();
+        if (!s) return;
+        const entries =
+          s.id === state.selectedSessionId
+            ? state.activeEntries
+            : await fetchEntriesForSession(state.workspaceId, s.id);
+        openBeritaAcaraPrintWindow(s, entries, state.workspaceTitle);
+        break;
+      }
       case "export-active-session": {
         const s = getActiveSession();
         if (!s) return;
@@ -1621,6 +1827,28 @@ document.addEventListener("click", async (e) => {
         }
         const fname = exportAllSessionsExcel(state.sessions, map);
         toast(`Excel gabungan diunduh: ${fname}`, "success");
+        break;
+      }
+      case "backup-workspace-json": {
+        toast("Menyiapkan backup lengkap workspace…");
+        const map = new Map();
+        for (const s of state.sessions) {
+          map.set(s.id, await fetchEntriesForSession(state.workspaceId, s.id));
+        }
+        const fname = downloadWorkspaceBackupJson({
+          workspaceTitle: state.workspaceTitle,
+          masterItems: state.masterItems,
+          sessions: state.sessions,
+          entriesBySessionMap: map,
+          members: state.members
+        });
+        logAudit({
+          action: "BACKUP_EXPORT",
+          category: "BACKUP",
+          target: fname,
+          detail: `${state.masterItems.length} master, ${state.sessions.length} sesi, ${state.members.length} akun tim.`
+        });
+        toast(`Backup berhasil diunduh: ${fname}`, "success");
         break;
       }
       case "download-master-template": {
@@ -1658,6 +1886,12 @@ document.addEventListener("click", async (e) => {
           confirmLabel: "Tutup Sesi",
           onConfirm: async () => {
             await finishSession(state.workspaceId, s.id);
+            logAudit({
+              action: "SESSION_FINISH",
+              category: "SESSION",
+              target: s.title,
+              detail: "Status diubah menjadi SELESAI."
+            });
             toast(`Sesi "${s.title}" berhasil ditutup (SELESAI).`, "success");
           }
         });
@@ -1672,6 +1906,12 @@ document.addEventListener("click", async (e) => {
           confirmLabel: "Buka Kembali",
           onConfirm: async () => {
             await reopenSession(state.workspaceId, s.id);
+            logAudit({
+              action: "SESSION_REOPEN",
+              category: "SESSION",
+              target: s.title,
+              detail: "Status dibuka kembali menjadi DRAFT."
+            });
             toast(`Sesi "${s.title}" kembali menjadi DRAFT.`, "success");
           }
         });
@@ -1680,30 +1920,73 @@ document.addEventListener("click", async (e) => {
       case "delete-session": {
         const s = state.sessions.find((x) => x.id === target.dataset.id);
         if (!s) return;
+        openSessionArchiveOrDeleteModal(s);
+        break;
+      }
+      case "restore-archived-session": {
+        const arc = state.archivedSessions.find((x) => x.id === target.dataset.id);
+        if (!arc) return;
         openConfirmModal({
-          title: "Hapus Sesi Opname?",
-          message: `Sesi "${s.title}" beserta seluruh data hitungan di dalamnya akan dihapus permanen. Master Data dan akun tim tetap aman.`,
-          confirmLabel: "Hapus Permanen",
-          danger: true,
+          title: "Pulihkan Sesi dari Arsip?",
+          message: `Sesi "${arc.title}" (${arc.entryCount ?? 0} baris) akan dipulihkan ke Dashboard & Sesi sebagai DRAFT.`,
+          confirmLabel: "Pulihkan Sesi",
           onConfirm: async () => {
-            await deleteSessionWithEntries(state.workspaceId, s.id);
-            toast(`Sesi "${s.title}" dihapus.`, "success");
+            const res = await restoreArchivedSession(state.workspaceId, arc, state.user);
+            await logAudit({
+              action: "SESSION_RESTORE",
+              category: "ARCHIVE",
+              target: arc.title,
+              detail: `Dipulihkan dari arsip (${res.entryCount} baris).`
+            });
+            state.selectedSessionId = res.sessionId;
+            state.activeTab = "dashboard";
+            attachEntryListener(res.sessionId);
+            toast(`Sesi "${arc.title}" berhasil dipulihkan.`, "success");
           }
         });
         break;
       }
-      case "delete-all-sessions":
-        openConfirmModal({
+      case "delete-archived-session": {
+        const arc = state.archivedSessions.find((x) => x.id === target.dataset.id);
+        if (!arc) return;
+        openTypedConfirmModal({
+          title: "Hapus Permanen dari Arsip?",
+          message: `Arsip "${arc.title}" beserta ${arc.entryCount ?? 0} barisnya akan dihapus PERMANEN.`,
+          phrase: "HAPUS",
+          confirmLabel: "Hapus Permanen",
+          onConfirm: async () => {
+            await permanentlyDeleteArchivedSession(state.workspaceId, arc.id);
+            await logAudit({
+              action: "ARCHIVE_DELETE_PERMANENT",
+              category: "ARCHIVE",
+              target: arc.title,
+              detail: "Arsip sesi dihapus permanen."
+            });
+            toast(`Arsip "${arc.title}" dihapus permanen.`, "success");
+          }
+        });
+        break;
+      }
+      case "delete-all-sessions": {
+        const count = state.sessions.length;
+        openTypedConfirmModal({
           title: "Hapus SEMUA Sesi Opname?",
-          message: `Seluruh ${state.sessions.length} sesi opname beserta seluruh baris hitungannya akan dihapus permanen. Akun pengguna dan Master Data tidak terhapus.`,
+          message: `PERINGATAN: Seluruh ${count} sesi opname beserta seluruh baris hitungannya akan dihapus PERMANEN (tidak masuk arsip).`,
+          phrase: "HAPUS",
           confirmLabel: "Hapus Semua Sesi",
-          danger: true,
           onConfirm: async () => {
             await deleteAllSessions(state.workspaceId, state.sessions.map((s) => s.id));
+            await logAudit({
+              action: "SESSION_DELETE_ALL",
+              category: "SESSION",
+              target: `${count} sesi opname`,
+              detail: "Penghapusan massal seluruh sesi opname."
+            });
             toast("Seluruh sesi opname berhasil dihapus.", "success");
           }
         });
         break;
+      }
       case "add-master":
         openMasterFormModal(null);
         break;
@@ -1723,6 +2006,12 @@ document.addEventListener("click", async (e) => {
           onConfirm: async () => {
             await deleteMasterItem(state.workspaceId, m.id);
             state.selectedMasterIds.delete(m.id);
+            logAudit({
+              action: "MASTER_DELETE",
+              category: "MASTER",
+              target: m.itemCode,
+              detail: `${m.description} dihapus.`
+            });
             toast("Barang dihapus dari Master Data.", "success");
           }
         });
@@ -1748,24 +2037,38 @@ document.addEventListener("click", async (e) => {
           onConfirm: async () => {
             await deleteAllMasterItems(state.workspaceId, ids);
             state.selectedMasterIds.clear();
+            logAudit({
+              action: "MASTER_DELETE_SELECTED",
+              category: "MASTER",
+              target: `${ids.length} item terpilih`,
+              detail: `Menghapus ${ids.length} item master terpilih.`
+            });
             toast(`${ids.length} barang terpilih berhasil dihapus dari Master Data.`, "success");
           }
         });
         break;
       }
-      case "delete-all-master":
-        openConfirmModal({
+      case "delete-all-master": {
+        const count = state.masterItems.length;
+        openTypedConfirmModal({
           title: "Hapus SEMUA Master Barang?",
-          message: `Seluruh ${state.masterItems.length} item di Master Data akan dihapus permanen. Sesi opname yang sudah tersimpan tetap aman.`,
+          message: `PERINGATAN: Seluruh ${count} item di Master Data akan dihapus PERMANEN. Sesi opname yang sudah tersimpan tetap aman.`,
+          phrase: "HAPUS",
           confirmLabel: "Hapus Semua Master",
-          danger: true,
           onConfirm: async () => {
             await deleteAllMasterItems(state.workspaceId, state.masterItems.map((m) => m.id));
             state.selectedMasterIds.clear();
+            await logAudit({
+              action: "MASTER_DELETE_ALL",
+              category: "MASTER",
+              target: `${count} master barang`,
+              detail: "Penghapusan massal seluruh Master Data."
+            });
             toast("Seluruh Master Data berhasil dihapus.", "success");
           }
         });
         break;
+      }
       case "open-import-master":
         openImportMasterModal();
         break;
@@ -1787,6 +2090,12 @@ document.addEventListener("click", async (e) => {
           danger: true,
           onConfirm: async () => {
             await removeWorkspaceMember(state.workspaceId, mem.email);
+            logAudit({
+              action: "MEMBER_REMOVE",
+              category: "MEMBER",
+              target: mem.email,
+              detail: `Akses ${mem.displayName} (${mem.role}) dihapus.`
+            });
             toast(`Akses ${mem.email} dihapus.`, "success");
           }
         });
@@ -1836,7 +2145,7 @@ document.addEventListener("change", (e) => {
     state.masterLocation = "";
     state.masterPage = 1;
   }
-  if (bind === "masterLocation") state.masterPage = 1;
+  if (bind === "masterLocation" || bind === "masterSort") state.masterPage = 1;
   render();
 });
 

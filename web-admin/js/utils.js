@@ -3,9 +3,28 @@
  * mirroring the Android app (QtyUtils, SearchMatcher, MasterItemKey, OpnameAggregations).
  */
 
+export const APP_VERSION = "2.1.0";
 export const MAX_QTY = 1_000_000_000;
 export const EPSILON = 1e-4;
 export const DECIMAL_SCALE = 4;
+
+/**
+ * Neutralize Excel/CSV formula injection on string cells starting with =, +, -, @, tab, or CR.
+ * Leaves numeric values (including negative variances) untouched.
+ */
+export function sanitizeSpreadsheetCell(value) {
+  if (typeof value !== "string") return value;
+  if (!value) return value;
+  const first = value[0];
+  if (first === "=" || first === "+" || first === "-" || first === "@" || first === "\t" || first === "\r") {
+    return `'${value}`;
+  }
+  return value;
+}
+
+export function sanitizeRowsForExcel(rows) {
+  return rows.map((row) => (Array.isArray(row) ? row.map(sanitizeSpreadsheetCell) : row));
+}
 
 export function roundQty(value) {
   const n = Number(value);

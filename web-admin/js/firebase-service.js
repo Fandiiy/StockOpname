@@ -23,7 +23,9 @@ import {
   writeBatch,
   serverTimestamp,
   query,
-  orderBy
+  orderBy,
+  limit,
+  Timestamp
 } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-firestore.js";
 import { DEFAULT_FIREBASE_META } from "../firebase-config.js";
 import {
@@ -279,6 +281,55 @@ export async function fetchEntriesForSession(workspaceId, sessionId) {
   return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
 }
 
+export function subscribeAuditLogs(workspaceId, onData, onError) {
+  const q = query(
+    collection(db, "users", workspaceId, "audit_logs"),
+    orderBy("createdAt", "desc"),
+    limit(200)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+    },
+    onError
+  );
+}
+
+export function subscribeArchivedSessions(workspaceId, onData, onError) {
+  const q = query(
+    collection(db, "users", workspaceId, "archived_sessions"),
+    orderBy("archivedAt", "desc"),
+    limit(100)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+    },
+    onError
+  );
+}
+
+export async function recordAuditLog(workspaceId, currentUser, isDefaultAdmin, { action, category, target = "", detail = "" }) {
+  try {
+    const actorEmail = String(currentUser?.email || "").trim().toLowerCase();
+    if (!workspaceId || !actorEmail) return;
+    const logRef = doc(db, "users", workspaceId, "audit_logs", buildSafeId("log"));
+    await setDoc(logRef, {
+      action: String(action || "ACTION").trim().slice(0, 60),
+      category: String(category || "SESSION").trim().slice(0, 20),
+      target: String(target || "").trim().slice(0, 160),
+      detail: String(detail || "").trim().slice(0, 400),
+      actorEmail,
+      actorRole: isDefaultAdmin ? "ADMIN_UTAMA" : "CO_ADMIN",
+      createdAt: serverTimestamp()
+    });
+  } catch (err) {
+    console.warn("Gagal mencatat audit log:", err?.message || err);
+  }
+}
+
 // --- Workspace Config ---
 
 export async function updateWorkspaceTitle(workspaceId, newTitle) {
@@ -510,6 +561,136 @@ export async function deleteAllSessions(workspaceId, sessionIds, onProgress) {
     done++;
     onProgress?.(done, sessionIds.length);
   }
+}
+
+// --- Soft Delete / Arsip Sesi (30 Hari) ---
+
+function buildArchivedEntryPayload(raw) {
+  const sysQty = raw.unlisted ? 0 : clampQty(raw.systemQty);
+  const actQty = clampQty(raw.actualQty);
+  const payload = {
+    masterItemId: String(raw.masterItemId || buildSafeId("mi")).trim().slice(0, 128),
+    itemCode: String(raw.itemCode || "-").trim().slice(0, 64),
+    description: String(raw.description || "-").trim().slice(0, 160),
+    um: String(raw.um || "Pcs").trim().slice(0, 24) || "Pcs",
+    location: String(raw.location || "").trim().slice(0, 60),
+    gudang: String(raw.gudang || "").trim().slice(0, 80),
+    systemQty: sysQty,
+    actualQty: actQty,
+    variance: computeVariance(actQty, sysQty),
+    note: String(raw.note || "").trim().slice(0, 240),
+    countedAt: raw.countedAt || serverTimestamp(),
+    updatedAt: raw.updatedAt || serverTimestamp()
+  };
+  if (typeof raw.unlisted === "boolean") {
+    payload.unlisted = raw.unlisted;
+  }
+  return payload;
+}
+
+export async function archiveSessionWithEntries(workspaceId, session, currentUser) {
+  const entriesSnap = await getDocs(collection(db, "users", workspaceId, "opname_sessions", session.id, "entries"));
+  const entries = entriesSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  const archiveId = buildSafeId("arc");
+  const archivedByEmail = String(currentUser?.email || "").trim().toLowerCase().slice(0, 120);
+  const expiresAt = Timestamp.fromMillis(Date.now() + 30 * 24 * 60 * 60 * 1000);
+  const counts = computeSessionCounts(entries);
+
+  const archiveRef = doc(db, "users", workspaceId, "archived_sessions", archiveId);
+  await setDoc(archiveRef, {
+    originalSessionId: String(session.id || buildSafeId("se")).slice(0, 128),
+    sessionDate: /^\d{4}-\d{2}-\d{2}$/.test(String(session.sessionDate || "")) ? session.sessionDate : todayIsoDate(),
+    title: String(session.title || "Sesi Opname").trim().slice(0, 100),
+    warehouse: String(session.warehouse || "").trim().slice(0, 80),
+    picCounter: String(session.picCounter || "-").trim().slice(0, 80),
+    picChecker: String(session.picChecker || "-").trim().slice(0, 80),
+    notes: String(session.notes || "").trim().slice(0, 400),
+    status: session.status === "SELESAI" ? "SELESAI" : "DRAFT",
+    totalItems: Math.max(0, Math.round(counts.totalItems)),
+    matchedItems: Math.max(0, Math.round(counts.matchedItems)),
+    varianceItems: Math.max(0, Math.round(counts.varianceItems)),
+    createdByRole: session.createdByRole === "PIC" ? "PIC" : "ADMIN",
+    createdByEmail: String(session.createdByEmail || archivedByEmail).trim().toLowerCase().slice(0, 120),
+    entryCount: entries.length,
+    archivedByEmail,
+    archivedAt: serverTimestamp(),
+    expiresAt
+  });
+
+  // Copy entries in safe batches
+  for (let i = 0; i < entries.length; i += MAX_BATCH_OPS) {
+    const chunk = entries.slice(i, i + MAX_BATCH_OPS);
+    const batch = writeBatch(db);
+    chunk.forEach((entry) => {
+      const eRef = doc(db, "users", workspaceId, "archived_sessions", archiveId, "entries", String(entry.id || buildSafeId("en")));
+      batch.set(eRef, buildArchivedEntryPayload(entry));
+    });
+    await batch.commit();
+  }
+
+  // Delete original entries + session
+  const refsToDelete = entriesSnap.docs.map((d) => d.ref);
+  refsToDelete.push(doc(db, "users", workspaceId, "opname_sessions", session.id));
+  await commitDeletesInChunks(refsToDelete);
+  return { archiveId, entryCount: entries.length };
+}
+
+export async function restoreArchivedSession(workspaceId, archiveDoc, currentUser) {
+  const email = String(currentUser?.email || "").trim().toLowerCase();
+  const entriesSnap = await getDocs(collection(db, "users", workspaceId, "archived_sessions", archiveDoc.id, "entries"));
+  const entries = entriesSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  const counts = computeSessionCounts(entries);
+
+  const newSessionId = buildSafeId("se");
+  const noteBase = String(archiveDoc.notes || "").trim();
+  const origCreator = String(archiveDoc.createdByEmail || "").trim().toLowerCase();
+  const restoredNote = origCreator && origCreator !== email
+    ? `${noteBase ? noteBase + " | " : ""}[Dipulihkan — pembuat asli: ${origCreator}]`.slice(0, 400)
+    : noteBase.slice(0, 400);
+
+  await setDoc(doc(db, "users", workspaceId, "opname_sessions", newSessionId), {
+    sessionDate: /^\d{4}-\d{2}-\d{2}$/.test(String(archiveDoc.sessionDate || "")) ? archiveDoc.sessionDate : todayIsoDate(),
+    title: String(archiveDoc.title || "Sesi Dipulihkan").trim().slice(0, 100),
+    warehouse: String(archiveDoc.warehouse || "").trim().slice(0, 80),
+    picCounter: String(archiveDoc.picCounter || "-").trim().slice(0, 80),
+    picChecker: String(archiveDoc.picChecker || "-").trim().slice(0, 80),
+    notes: restoredNote,
+    status: "DRAFT",
+    totalItems: Math.max(0, Math.round(counts.totalItems)),
+    matchedItems: Math.max(0, Math.round(counts.matchedItems)),
+    varianceItems: Math.max(0, Math.round(counts.varianceItems)),
+    createdByRole: "ADMIN",
+    createdByEmail: email,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp()
+  });
+
+  for (let i = 0; i < entries.length; i += MAX_BATCH_OPS) {
+    const chunk = entries.slice(i, i + MAX_BATCH_OPS);
+    const batch = writeBatch(db);
+    chunk.forEach((entry) => {
+      const targetRef = doc(db, "users", workspaceId, "opname_sessions", newSessionId, "entries", String(entry.id || buildSafeId("en")));
+      batch.set(targetRef, {
+        ...buildArchivedEntryPayload(entry),
+        countedAt: serverTimestamp(),
+        updatedAt: serverTimestamp()
+      });
+    });
+    await batch.commit();
+  }
+
+  // Delete archived snapshot
+  const refsToDelete = entriesSnap.docs.map((d) => d.ref);
+  refsToDelete.push(doc(db, "users", workspaceId, "archived_sessions", archiveDoc.id));
+  await commitDeletesInChunks(refsToDelete);
+  return { sessionId: newSessionId, entryCount: entries.length };
+}
+
+export async function permanentlyDeleteArchivedSession(workspaceId, archiveId) {
+  const entriesSnap = await getDocs(collection(db, "users", workspaceId, "archived_sessions", archiveId, "entries"));
+  const refs = entriesSnap.docs.map((d) => d.ref);
+  refs.push(doc(db, "users", workspaceId, "archived_sessions", archiveId));
+  await commitDeletesInChunks(refs);
 }
 
 // --- Master Data CRUD & Batch Import ---
