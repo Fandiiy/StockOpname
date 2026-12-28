@@ -56,6 +56,7 @@ data class MasterItem(
     val um: String = "Pcs",
     val location: String = "",
     val gudang: String = "",
+    val customer: String = "",
     val qty: Double = 0.0,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -111,6 +112,7 @@ data class OpnameEntry(
     val um: String = "Pcs",
     val location: String = "",
     val gudang: String = "",
+    val customer: String = "",
     val systemQty: Double = 0.0,
     val actualQty: Double = 0.0,
     val variance: Double = 0.0,
@@ -127,7 +129,8 @@ data class MasterItemDraft(
     val um: String,
     val location: String,
     val gudang: String,
-    val qty: Double
+    val qty: Double,
+    val customer: String = ""
 )
 
 data class UnlistedItemDraft(
@@ -137,7 +140,8 @@ data class UnlistedItemDraft(
     val location: String,
     val gudang: String,
     val actualQty: Double,
-    val note: String
+    val note: String,
+    val customer: String = ""
 )
 
 data class SessionDraft(
@@ -216,9 +220,101 @@ data class MemberDraft(
 object AppConfig {
     const val DEFAULT_ADMIN_EMAIL = "muhamadirfandi09@gmail.com"
     const val DEFAULT_WORKSPACE_TITLE = "Gudang Utama"
+    const val APP_VERSION = "2.1.1"
+    const val ARCHIVE_RETENTION_DAYS = 30
 
     fun isDefaultAdminEmail(email: String?): Boolean =
         email?.trim()?.lowercase() == DEFAULT_ADMIN_EMAIL
+
+    fun isDpilMfg(gudang: String?, location: String?): Boolean =
+        gudang?.trim().equals("DPIL", ignoreCase = true) &&
+            location?.trim().equals("MFG", ignoreCase = true)
+
+    fun normalizeCustomerForItem(gudang: String?, location: String?, customer: String?): String =
+        if (isDpilMfg(gudang, location)) customer?.trim().orEmpty().take(120) else ""
+}
+
+data class PrimaryWorkspaceConfig(
+    val workspaceId: String = "",
+    val workspaceTitle: String = AppConfig.DEFAULT_WORKSPACE_TITLE
+)
+
+enum class AuditCategory(val wireValue: String, val label: String) {
+    SESSION("SESSION", "Sesi"),
+    MASTER("MASTER", "Master Data"),
+    MEMBER("MEMBER", "Otoritas Akun"),
+    WORKSPACE("WORKSPACE", "Workspace"),
+    BACKUP("BACKUP", "Backup"),
+    ARCHIVE("ARCHIVE", "Arsip");
+
+    companion object {
+        fun fromWire(raw: String?): AuditCategory =
+            entries.firstOrNull { it.wireValue.equals(raw, ignoreCase = true) } ?: SESSION
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class AuditLogEntry(
+    @DocumentId val id: String = "",
+    val action: String = "",
+    val category: String = AuditCategory.SESSION.wireValue,
+    val target: String = "",
+    val detail: String = "",
+    val actorEmail: String = "",
+    val actorRole: String = "CO_ADMIN",
+    @ServerTimestamp val createdAt: Timestamp? = null
+) {
+    val parsedCategory: AuditCategory
+        get() = AuditCategory.fromWire(category)
+
+    val actorRoleLabel: String
+        get() = if (actorRole == "ADMIN_UTAMA") "Admin Utama" else "Co-Admin"
+}
+
+@Keep
+@IgnoreExtraProperties
+data class ArchivedSession(
+    @DocumentId val id: String = "",
+    val originalSessionId: String = "",
+    val sessionDate: String = "",
+    val title: String = "",
+    val warehouse: String = "",
+    val picCounter: String = "",
+    val picChecker: String = "",
+    val notes: String = "",
+    val status: String = SessionStatus.DRAFT.wireValue,
+    val totalItems: Long = 0L,
+    val matchedItems: Long = 0L,
+    val varianceItems: Long = 0L,
+    val createdByRole: String = UserRole.ADMIN.wireValue,
+    val createdByEmail: String = "",
+    val entryCount: Long = 0L,
+    val archivedByEmail: String = "",
+    @ServerTimestamp val archivedAt: Timestamp? = null,
+    val expiresAt: Timestamp? = null
+) {
+    val parsedStatus: SessionStatus
+        get() = SessionStatus.fromWire(status)
+}
+
+enum class SessionSortOption(val label: String) {
+    DATE_DESC("Tanggal Terbaru"),
+    DATE_ASC("Tanggal Terlama"),
+    CREATED_DESC("Terbaru Dibuat"),
+    CREATED_ASC("Terlama Dibuat"),
+    TITLE_ASC("Judul A–Z"),
+    VARIANCE_DESC("Selisih Terbanyak")
+}
+
+enum class MasterSortOption(val label: String) {
+    CODE_ASC("Item Code A–Z"),
+    CODE_DESC("Item Code Z–A"),
+    DESC_ASC("Deskripsi A–Z"),
+    GUDANG_ASC("Gudang A–Z"),
+    LOCATION_ASC("Location A–Z"),
+    QTY_DESC("Qty Terbesar"),
+    QTY_ASC("Qty Terkecil")
 }
 
 sealed interface WorkspaceAccessState {
@@ -232,5 +328,3 @@ sealed interface AccountAccessCheck {
     data class Denied(val email: String) : AccountAccessCheck
     data class OfflineError(val message: String) : AccountAccessCheck
 }
-
-

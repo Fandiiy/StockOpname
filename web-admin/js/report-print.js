@@ -11,6 +11,7 @@ import {
   formatQty,
   formatSignedQty,
   isZeroQty,
+  normalizeCustomerForItem,
   roundQty,
   summarizeByItem
 } from "./utils.js";
@@ -32,7 +33,7 @@ export function openBeritaAcaraPrintWindow(session, entries, workspaceTitle = "G
 
   const printedAt = formatDateTime(new Date());
   const rowsHtml = summaries.length === 0
-    ? `<tr><td colspan="9" style="text-align:center;color:#64748b;padding:18px;">Belum ada item yang dihitung pada sesi ini.</td></tr>`
+    ? `<tr><td colspan="10" style="text-align:center;color:#64748b;padding:18px;">Belum ada item yang dihitung pada sesi ini.</td></tr>`
     : summaries
         .map((s, idx) => {
           const status = s.unlisted
@@ -47,6 +48,7 @@ export function openBeritaAcaraPrintWindow(session, entries, workspaceTitle = "G
             : isZeroQty(s.netVariance)
             ? "#065f46"
             : "#991b1b";
+          const customer = normalizeCustomerForItem(s.gudang, s.location, s.customer);
           return `
             <tr>
               <td class="num">${idx + 1}</td>
@@ -54,6 +56,7 @@ export function openBeritaAcaraPrintWindow(session, entries, workspaceTitle = "G
               <td>${esc(s.description)}</td>
               <td>${esc(s.um || "Pcs")}</td>
               <td>${esc([s.gudang, s.location].filter(Boolean).join(" / ") || "-")}</td>
+              <td>${esc(customer || "-")}</td>
               <td class="num mono">${s.unlisted ? "-" : formatQty(s.systemQty)}</td>
               <td class="num mono"><strong>${formatQty(s.totalActualQty)}</strong></td>
               <td class="num mono" style="color:${statusColor};font-weight:700;">${s.unlisted ? "TEMUAN" : formatSignedQty(s.netVariance)}</td>
@@ -264,11 +267,12 @@ export function openBeritaAcaraPrintWindow(session, entries, workspaceTitle = "G
         <th style="width:110px;">Item Code</th>
         <th>Description</th>
         <th style="width:46px;">U/M</th>
-        <th style="width:105px;">Gudang / Loc</th>
-        <th class="num" style="width:72px;">Qty Sistem</th>
-        <th class="num" style="width:72px;">Total Aktual</th>
-        <th class="num" style="width:76px;">Selisih</th>
-        <th style="text-align:center;width:62px;">Status</th>
+        <th style="width:92px;">Gudang / Loc</th>
+        <th style="width:105px;">Customer</th>
+        <th class="num" style="width:66px;">Qty Sistem</th>
+        <th class="num" style="width:66px;">Total Aktual</th>
+        <th class="num" style="width:70px;">Selisih</th>
+        <th style="text-align:center;width:60px;">Status</th>
       </tr>
     </thead>
     <tbody>${rowsHtml}</tbody>
@@ -276,7 +280,7 @@ export function openBeritaAcaraPrintWindow(session, entries, workspaceTitle = "G
       summaries.length > 0
         ? `<tfoot>
             <tr>
-              <td colspan="5" style="text-align:right;">TOTAL (${entries.length} baris input)</td>
+              <td colspan="6" style="text-align:right;">TOTAL (${entries.length} baris input)</td>
               <td class="num mono">${formatQty(totalSystem)}</td>
               <td class="num mono">${formatQty(totalActual)}</td>
               <td class="num mono">${formatSignedQty(totalVariance)}</td>

@@ -19,6 +19,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.LocationOn
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Warehouse
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudUpload
@@ -27,6 +31,7 @@ import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -54,6 +59,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.AppConfig
 import com.example.data.ItemOpnameSummary
 import com.example.data.MasterItem
 import com.example.data.OpnameEntry
@@ -118,7 +124,10 @@ internal fun EntryCountCard(
                         Text(
                             text = entry.itemCode,
                             style = MonoStyle,
-                            color = if (entry.unlisted) semantic.warning else MaterialTheme.colorScheme.primary
+                            color = if (entry.unlisted) semantic.warning else MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                         if (entry.unlisted) {
                             Surface(
@@ -145,27 +154,6 @@ internal fun EntryCountCard(
                                     modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
                                 )
                             }
-                        }
-                        if (entry.gudang.isNotBlank()) {
-                            Text(
-                                text = "• ${entry.gudang}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        if (entry.location.isNotBlank()) {
-                            Text(
-                                text = "• ${entry.location}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        if (timeLabel != null && lineNumber != null) {
-                            Text(
-                                text = "• $timeLabel",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
                         }
                         if (isPendingSync) {
                             Icon(
@@ -324,6 +312,109 @@ internal fun EntryCountCard(
                     }
                 }
             }
+
+            val entryCustomer = AppConfig.normalizeCustomerForItem(entry.gudang, entry.location, entry.customer)
+            if (entry.gudang.isNotBlank() || entry.location.isNotBlank() || entryCustomer.isNotBlank() || timeLabel != null) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (entryCustomer.isNotBlank()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Person,
+                                contentDescription = "Customer",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = "Customer: $entryCustomer",
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    if (entry.gudang.isNotBlank() || entry.location.isNotBlank() || timeLabel != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                if (entry.gudang.isNotBlank()) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Warehouse,
+                                            contentDescription = "Gudang",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            text = entry.gudang,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                if (entry.location.isNotBlank()) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.LocationOn,
+                                            contentDescription = "Location",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            text = entry.location,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                            if (timeLabel != null) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier.padding(start = 8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Schedule,
+                                        contentDescription = "Jam input",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = timeLabel,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -368,6 +459,16 @@ internal fun UncountedMasterCard(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
+                val customerText = AppConfig.normalizeCustomerForItem(item.gudang, item.location, item.customer)
+                if (customerText.isNotBlank()) {
+                    Text(
+                        text = "Customer: $customerText",
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 Text(
                     text = if (showSystemQty) "Sistem: ${QtyUtils.formatQty(item.qty)} ${item.um}" else "U/M: ${item.um}",
                     style = MaterialTheme.typography.bodySmall,
@@ -436,6 +537,16 @@ internal fun DuplicateCodePickerDialog(
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
+                            val dupCustomer = AppConfig.normalizeCustomerForItem(item.gudang, item.location, item.customer)
+                            if (dupCustomer.isNotBlank()) {
+                                Text(
+                                    text = "Customer: $dupCustomer",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                             if (showSystemQty) {
                                 Text(
                                     text = "Qty Sistem: ${QtyUtils.formatQty(item.qty)} ${item.um}",
@@ -510,7 +621,8 @@ internal fun MasterPickerSheet(
                     item.itemCode,
                     item.description,
                     item.location,
-                    item.gudang
+                    item.gudang,
+                    item.customer
                 )
                 matchesGudang && matchesLocation && matchesQuery
             }
@@ -704,6 +816,16 @@ internal fun MasterPickerSheet(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
+                                    val pickerCustomer = AppConfig.normalizeCustomerForItem(item.gudang, item.location, item.customer)
+                                    if (pickerCustomer.isNotBlank()) {
+                                        Text(
+                                            text = "Customer: $pickerCustomer",
+                                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                            color = MaterialTheme.colorScheme.primary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                     if (showSystemQty) {
                                         Text(
                                             text = "Qty: ${QtyUtils.formatQty(item.qty)} ${item.um}",

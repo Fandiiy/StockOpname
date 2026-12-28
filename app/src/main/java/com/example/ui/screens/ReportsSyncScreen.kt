@@ -19,27 +19,31 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Print
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.AdminPanelSettings
+import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FileDownload
+import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.TableChart
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -49,12 +53,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.AppConfig
 import com.example.data.OpnameSession
 import com.example.data.UserRole
 import com.example.data.WorkspaceInfo
 import com.example.ui.components.DateFormatUtils
+import com.example.ui.components.TypedConfirmDialog
+import com.example.ui.components.WorkspaceTitleDialog
 import com.example.ui.theme.LocalSemanticColors
 
 @Composable
@@ -72,10 +80,17 @@ fun ReportsSyncScreen(
     lastSyncedLabel: String?,
     sessions: List<OpnameSession>,
     masterCount: Int,
+    auditCount: Int = 0,
+    archiveCount: Int = 0,
     onOpenRoleManagement: () -> Unit,
+    onOpenAuditArchive: () -> Unit = {},
+    onRenameWorkspace: (String) -> Unit = {},
     onSyncNow: () -> Unit,
     onExportSession: (OpnameSession) -> Unit,
+    onPrintSessionBeritaAcara: (OpnameSession) -> Unit = {},
     onExportAllRecap: () -> Unit,
+    onExportMasterExcel: () -> Unit = {},
+    onExportBackupJson: () -> Unit = {},
     onDeleteAllSessions: () -> Unit = {},
     onDeleteAllMasterItems: () -> Unit = {},
     onSignOut: () -> Unit,
@@ -84,6 +99,7 @@ fun ReportsSyncScreen(
     val semantic = LocalSemanticColors.current
     var showDeleteAllSessionsConfirm by remember { mutableStateOf(false) }
     var showDeleteAllMasterConfirm by remember { mutableStateOf(false) }
+    var showRenameWorkspaceDialog by remember { mutableStateOf(false) }
 
     Column(modifier = modifier.fillMaxSize()) {
         Column(
@@ -292,90 +308,176 @@ fun ReportsSyncScreen(
                     }
                 }
 
-                // Default Admin only: Bulk Delete card
-                if (isDefaultAdmin) {
-                    item {
-                        Surface(
-                            shape = MaterialTheme.shapes.large,
-                            color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.4f)),
-                            modifier = Modifier.fillMaxWidth()
+                // Admin & Co-Admin: Workspace rename & Audit/Archive cards
+                item {
+                    Surface(
+                        shape = MaterialTheme.shapes.large,
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Column(
-                                modifier = Modifier.padding(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.DeleteSweep,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.error,
-                                        modifier = Modifier.size(26.dp)
+                                Icon(
+                                    imageVector = Icons.Rounded.Edit,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Nama Workspace",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
                                     )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = "Hapus Massal (Khusus Admin Default)",
-                                            style = MaterialTheme.typography.titleMedium,
-                                            color = MaterialTheme.colorScheme.error
-                                        )
-                                        Text(
-                                            text = "Hapus seluruh sesi opname atau seluruh master barang sekaligus. Akun pengguna & fungsi aplikasi tetap aman.",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
+                                    Text(
+                                        text = activeWorkspace.title,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                                 OutlinedButton(
-                                    onClick = { showDeleteAllSessionsConfirm = true },
-                                    enabled = sessions.isNotEmpty(),
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (sessions.isNotEmpty()) MaterialTheme.colorScheme.error.copy(alpha = 0.65f)
-                                        else MaterialTheme.colorScheme.outlineVariant
-                                    ),
-                                    colors = ButtonDefaults.outlinedButtonColors(
-                                        contentColor = MaterialTheme.colorScheme.error
-                                    ),
+                                    onClick = { showRenameWorkspaceDialog = true },
                                     modifier = Modifier
-                                        .fillMaxWidth()
                                         .heightIn(min = 48.dp)
-                                        .testTag("reports_delete_all_sessions_button")
+                                        .testTag("rename_workspace_button")
                                 ) {
-                                    Icon(
-                                        Icons.Rounded.DeleteSweep,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Hapus Semua Sesi Opname (${sessions.size})")
+                                    Text("Ubah")
                                 }
-                                OutlinedButton(
-                                    onClick = { showDeleteAllMasterConfirm = true },
-                                    enabled = masterCount > 0,
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (masterCount > 0) MaterialTheme.colorScheme.error.copy(alpha = 0.65f)
-                                        else MaterialTheme.colorScheme.outlineVariant
-                                    ),
-                                    colors = ButtonDefaults.outlinedButtonColors(
-                                        contentColor = MaterialTheme.colorScheme.error
-                                    ),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 48.dp)
-                                        .testTag("reports_delete_all_master_button")
-                                ) {
-                                    Icon(
-                                        Icons.Rounded.DeleteSweep,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
+                            }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.History,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Audit Log & Arsip Sesi",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
                                     )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Hapus Semua Master Barang ($masterCount)")
+                                    Text(
+                                        text = "$auditCount log aktivitas  •  $archiveCount arsip (30 hari)",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
+                            }
+                            FilledTonalButton(
+                                onClick = onOpenAuditArchive,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("open_audit_archive_button")
+                            ) {
+                                Icon(
+                                    Icons.Outlined.History,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Buka Log Aktivitas & Arsip")
+                            }
+                        }
+                    }
+                }
+
+                // Admin & Co-Admin: Bulk Delete card (with typed HAPUS confirmation)
+                item {
+                    Surface(
+                        shape = MaterialTheme.shapes.large,
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.4f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DeleteSweep,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(26.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Zona Bahaya (Admin & Co-Admin)",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                    Text(
+                                        text = "Hapus seluruh sesi opname atau seluruh master barang sekaligus. Memerlukan konfirmasi ketik HAPUS.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = { showDeleteAllSessionsConfirm = true },
+                                enabled = sessions.isNotEmpty(),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (sessions.isNotEmpty()) MaterialTheme.colorScheme.error.copy(alpha = 0.65f)
+                                    else MaterialTheme.colorScheme.outlineVariant
+                                ),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = MaterialTheme.colorScheme.error
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("reports_delete_all_sessions_button")
+                            ) {
+                                Icon(
+                                    Icons.Rounded.DeleteSweep,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Hapus Semua Sesi Opname (${sessions.size})")
+                            }
+                            OutlinedButton(
+                                onClick = { showDeleteAllMasterConfirm = true },
+                                enabled = masterCount > 0,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (masterCount > 0) MaterialTheme.colorScheme.error.copy(alpha = 0.65f)
+                                    else MaterialTheme.colorScheme.outlineVariant
+                                ),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = MaterialTheme.colorScheme.error
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("reports_delete_all_master_button")
+                            ) {
+                                Icon(
+                                    Icons.Rounded.DeleteSweep,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Hapus Semua Master Barang ($masterCount)")
                             }
                         }
                     }
@@ -431,11 +533,40 @@ fun ReportsSyncScreen(
                                         strokeWidth = 2.dp
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Menyiapkan File Excel…")
+                                    Text("Menyiapkan File…")
                                 } else {
                                     Icon(Icons.Rounded.FileDownload, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text("Ekspor Rekap Excel (.xlsx)")
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = onExportMasterExcel,
+                                    enabled = !isExporting && masterCount > 0,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("reports_export_master_button")
+                                ) {
+                                    Icon(Icons.Rounded.Inventory2, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Master .xlsx", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                OutlinedButton(
+                                    onClick = onExportBackupJson,
+                                    enabled = !isExporting,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("reports_export_backup_json_button")
+                                ) {
+                                    Icon(Icons.Rounded.Backup, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Backup .json", maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                         }
@@ -498,18 +629,33 @@ fun ReportsSyncScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                                OutlinedButton(
-                                    onClick = { onExportSession(session) },
-                                    enabled = !isExporting,
-                                    modifier = Modifier.testTag("reports_export_session_${session.id}")
-                                ) {
-                                    Icon(
-                                        Icons.Rounded.FileDownload,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Excel")
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(
+                                        onClick = { onPrintSessionBeritaAcara(session) },
+                                        enabled = !isExporting,
+                                        modifier = Modifier.testTag("reports_print_session_${session.id}")
+                                    ) {
+                                        Icon(
+                                            Icons.Outlined.Print,
+                                            contentDescription = "Cetak Berita Acara PDF",
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = { onExportSession(session) },
+                                        enabled = !isExporting,
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("reports_export_session_${session.id}")
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.FileDownload,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Excel")
+                                    }
                                 }
                             }
                         }
@@ -594,61 +740,57 @@ fun ReportsSyncScreen(
                     }
                 }
             }
+            item {
+                Text(
+                    text = "StokOpname v${AppConfig.APP_VERSION}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp)
+                )
+            }
         }
     }
 
-    if (isDefaultAdmin && showDeleteAllSessionsConfirm) {
-        AlertDialog(
-            onDismissRequest = { showDeleteAllSessionsConfirm = false },
-            title = { Text("Hapus Semua Sesi Opname?") },
-            text = {
-                Text(
-                    "Seluruh ${sessions.size} sesi stok opname beserta semua hitungan aktual di dalamnya akan dihapus permanen.\n\nAkun pengguna (Admin/PIC) dan Master Data Barang tetap aman."
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showDeleteAllSessionsConfirm = false
-                        onDeleteAllSessions()
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error,
-                        contentColor = MaterialTheme.colorScheme.onError
-                    ),
-                    modifier = Modifier.testTag("reports_confirm_delete_all_sessions")
-                ) { Text("Hapus Semua") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showDeleteAllSessionsConfirm = false }) { Text("Batal") }
+    if (isAdmin && showRenameWorkspaceDialog) {
+        WorkspaceTitleDialog(
+            currentTitle = activeWorkspace.title,
+            onDismiss = { showRenameWorkspaceDialog = false },
+            onSave = { newTitle ->
+                showRenameWorkspaceDialog = false
+                onRenameWorkspace(newTitle)
             }
         )
     }
 
-    if (isDefaultAdmin && showDeleteAllMasterConfirm) {
-        AlertDialog(
-            onDismissRequest = { showDeleteAllMasterConfirm = false },
-            title = { Text("Hapus Semua Master Barang?") },
-            text = {
-                Text(
-                    "Seluruh $masterCount item di Master Data akan dihapus permanen.\n\nAkun pengguna (Admin/PIC) dan riwayat sesi opname yang sudah diinput tetap aman."
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showDeleteAllMasterConfirm = false
-                        onDeleteAllMasterItems()
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error,
-                        contentColor = MaterialTheme.colorScheme.onError
-                    ),
-                    modifier = Modifier.testTag("reports_confirm_delete_all_master")
-                ) { Text("Hapus Semua") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showDeleteAllMasterConfirm = false }) { Text("Batal") }
+    if (isAdmin && showDeleteAllSessionsConfirm) {
+        TypedConfirmDialog(
+            title = "Hapus Semua Sesi Opname?",
+            message = "Seluruh ${sessions.size} sesi stok opname beserta semua hitungan aktual di dalamnya akan dihapus permanen.\n\nAkun pengguna (Admin/PIC) dan Master Data Barang tetap aman.",
+            confirmKeyword = "HAPUS",
+            confirmLabel = "Hapus Semua",
+            tagPrefix = "reports_confirm_delete_all_sessions",
+            onDismiss = { showDeleteAllSessionsConfirm = false },
+            onConfirm = {
+                showDeleteAllSessionsConfirm = false
+                onDeleteAllSessions()
+            }
+        )
+    }
+
+    if (isAdmin && showDeleteAllMasterConfirm) {
+        TypedConfirmDialog(
+            title = "Hapus Semua Master Barang?",
+            message = "Seluruh $masterCount item di Master Data akan dihapus permanen.\n\nAkun pengguna (Admin/PIC) dan riwayat sesi opname yang sudah diinput tetap aman.",
+            confirmKeyword = "HAPUS",
+            confirmLabel = "Hapus Semua",
+            tagPrefix = "reports_confirm_delete_all_master",
+            onDismiss = { showDeleteAllMasterConfirm = false },
+            onConfirm = {
+                showDeleteAllMasterConfirm = false
+                onDeleteAllMasterItems()
             }
         )
     }

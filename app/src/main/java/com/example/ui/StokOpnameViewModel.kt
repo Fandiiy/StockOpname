@@ -5,6 +5,10 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.AppConfig
+import com.example.data.ArchivedSession
+import com.example.data.AuditCategory
+import com.example.data.AuditLogEntry
+import com.example.data.BackupAndReportHelper
 import com.example.data.ExcelExporter
 import com.example.data.MasterItem
 import com.example.data.MasterItemDraft
@@ -111,14 +115,25 @@ class StokOpnameViewModel(
     // - Any other Google account is Authorized ONLY if registered as ADMIN or PIC in that single workspace.
     // - No account ever gets a second personal workspace or switcher.
     val accessState: StateFlow<WorkspaceAccessState> = if (isDefaultAdmin) {
-        MutableStateFlow<WorkspaceAccessState>(
-            WorkspaceAccessState.Authorized(defaultAdminWorkspace)
-        ).asStateFlow()
+        repository.observePrimaryWorkspaceConfig()
+            .map<com.example.data.PrimaryWorkspaceConfig?, WorkspaceAccessState> { cfg ->
+                val title = cfg?.workspaceTitle?.takeIf { it.isNotBlank() }
+                    ?: AppConfig.DEFAULT_WORKSPACE_TITLE
+                WorkspaceAccessState.Authorized(
+                    defaultAdminWorkspace.copy(title = title)
+                )
+            }
+            .onStart { emit(WorkspaceAccessState.Authorized(defaultAdminWorkspace)) }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+                initialValue = WorkspaceAccessState.Authorized(defaultAdminWorkspace)
+            )
     } else {
         accessRefreshTrigger
             .flatMapLatest {
                 combine(
-                    repository.observePrimaryWorkspaceId().onStart { emit(null) },
+                    repository.observePrimaryWorkspaceConfig().onStart { emit(null) },
                     repository.observeMemberInvites(normalizedEmail)
                         .catch { error ->
                             val firestoreError = generateSequence(error) { it.cause }
@@ -128,16 +143,19 @@ class StokOpnameViewModel(
                             Log.w(TAG, "Gagal memuat status akses akun", firestoreError ?: error)
                             emit(emptyList())
                         }
-                ) { primaryWsId, invites ->
+                ) { primaryCfg, invites ->
+                    val primaryWsId = primaryCfg?.workspaceId
                     val chosen = if (!primaryWsId.isNullOrBlank()) {
                         invites.firstOrNull { it.workspaceId == primaryWsId }
                     } else {
                         invites.firstOrNull()
                     }
                     if (chosen != null) {
+                        val liveTitle = primaryCfg?.workspaceTitle?.takeIf { it.isNotBlank() }
+                            ?: chosen.workspaceTitle.ifBlank { AppConfig.DEFAULT_WORKSPACE_TITLE }
                         val ws = WorkspaceInfo(
                             workspaceId = chosen.workspaceId,
-                            title = chosen.workspaceTitle.ifBlank { AppConfig.DEFAULT_WORKSPACE_TITLE },
+                            title = liveTitle,
                             ownerEmail = chosen.ownerEmail.ifBlank { AppConfig.DEFAULT_ADMIN_EMAIL },
                             role = chosen.parsedRole,
                             isOwner = false
@@ -322,6 +340,64 @@ class StokOpnameViewModel(
                 initialValue = UiState.Loading
             )
 
+    val auditLogsState: StateFlow<UiState<SyncSnapshot<List<AuditLogEntry>>>> =
+        combine(activeWorkspaceIdFlow, isAdmin, dataRefreshTrigger) { wsId, admin, _ -> wsId to admin }
+            .flatMapLatest { (wsId, admin) ->
+                if (wsId.isNullOrBlank() || !admin) {
+                    flowOf<UiState<SyncSnapshot<List<AuditLogEntry>>>>(
+                        UiState.Success(SyncSnapshot(emptyList()))
+                    )
+                } else {
+                    repository.observeAuditLogs(wsId)
+                        .map<SyncSnapshot<List<AuditLogEntry>>, UiState<SyncSnapshot<List<AuditLogEntry>>>> {
+                            UiState.Success(it)
+                        }
+                        .catch { error ->
+                            val firestoreError = generateSequence(error) { it.cause }
+                                .filterIsInstance<FirebaseFirestoreException>()
+                                .firstOrNull()
+                            if (firestoreError == null && error is CancellationException) throw error
+                            val root = firestoreError ?: error
+                            Log.w(TAG, "Gagal memuat audit log", root)
+                            emit(UiState.Error(formatStreamError(firestoreError, root, "Gagal memuat log aktivitas.")))
+                        }
+                }
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+                initialValue = UiState.Success(SyncSnapshot(emptyList()))
+            )
+
+    val archivedSessionsState: StateFlow<UiState<SyncSnapshot<List<ArchivedSession>>>> =
+        combine(activeWorkspaceIdFlow, isAdmin, dataRefreshTrigger) { wsId, admin, _ -> wsId to admin }
+            .flatMapLatest { (wsId, admin) ->
+                if (wsId.isNullOrBlank() || !admin) {
+                    flowOf<UiState<SyncSnapshot<List<ArchivedSession>>>>(
+                        UiState.Success(SyncSnapshot(emptyList()))
+                    )
+                } else {
+                    repository.observeArchivedSessions(wsId)
+                        .map<SyncSnapshot<List<ArchivedSession>>, UiState<SyncSnapshot<List<ArchivedSession>>>> {
+                            UiState.Success(it)
+                        }
+                        .catch { error ->
+                            val firestoreError = generateSequence(error) { it.cause }
+                                .filterIsInstance<FirebaseFirestoreException>()
+                                .firstOrNull()
+                            if (firestoreError == null && error is CancellationException) throw error
+                            val root = firestoreError ?: error
+                            Log.w(TAG, "Gagal memuat arsip sesi", root)
+                            emit(UiState.Error(formatStreamError(firestoreError, root, "Gagal memuat arsip sesi.")))
+                        }
+                }
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+                initialValue = UiState.Success(SyncSnapshot(emptyList()))
+            )
+
     val pendingWriteCount: StateFlow<Int> = combine(
         masterItemsState,
         sessionsState,
@@ -434,6 +510,61 @@ class StokOpnameViewModel(
         _events.tryEmit(message)
     }
 
+    private fun logAudit(
+        workspaceId: String,
+        action: String,
+        category: AuditCategory,
+        target: String,
+        detail: String
+    ) {
+        if (!isAdmin.value) return
+        viewModelScope.launch {
+            repository.recordAuditLog(
+                workspaceId = workspaceId,
+                action = action,
+                category = category,
+                target = target,
+                detail = detail,
+                isDefaultAdmin = isDefaultAdmin,
+                isOnline = isOnline.value
+            )
+        }
+    }
+
+    fun updateWorkspaceTitle(newTitle: String, onUpdated: () -> Unit = {}) {
+        if (!isAdmin.value) {
+            _events.tryEmit("Hanya Admin atau Co-Admin yang dapat mengubah nama workspace.")
+            return
+        }
+        val ws = activeWorkspace.value ?: return
+        val clean = newTitle.trim().take(100)
+        if (clean.isEmpty()) {
+            _events.tryEmit("Nama workspace wajib diisi.")
+            return
+        }
+        viewModelScope.launch {
+            val online = isOnline.value
+            repository.updateWorkspaceTitle(ws.workspaceId, clean, online)
+                .onSuccess { savedTitle ->
+                    logAudit(
+                        ws.workspaceId,
+                        "RENAME_WORKSPACE",
+                        AuditCategory.WORKSPACE,
+                        savedTitle,
+                        "Mengubah nama workspace dari \"${ws.title}\" menjadi \"$savedTitle\""
+                    )
+                    _events.tryEmit(
+                        if (online) "Nama workspace diperbarui menjadi \"$savedTitle\"."
+                        else "Nama workspace disimpan offline (menunggu sinkron)."
+                    )
+                    onUpdated()
+                }
+                .onFailure { err ->
+                    _events.tryEmit(err.localizedMessage ?: "Gagal mengubah nama workspace.")
+                }
+        }
+    }
+
     fun saveMember(draft: MemberDraft, existing: WorkspaceMember? = null) {
         if (!isAdmin.value) {
             _events.tryEmit("Hanya Admin yang dapat mengatur otoritas akun.")
@@ -456,6 +587,13 @@ class StokOpnameViewModel(
                 isOnline = online
             ).onSuccess {
                 val action = if (existing == null) "ditambahkan" else "diperbarui"
+                logAudit(
+                    ws.workspaceId,
+                    if (existing == null) "ADD_MEMBER" else "UPDATE_MEMBER",
+                    AuditCategory.MEMBER,
+                    targetEmail,
+                    "${draft.displayName} diset sebagai ${draft.role.label}"
+                )
                 _events.tryEmit(
                     "${draft.displayName} (${draft.role.label}) berhasil $action." +
                         if (online) "" else " (menunggu sinkron)"
@@ -477,6 +615,13 @@ class StokOpnameViewModel(
             val online = isOnline.value
             repository.removeWorkspaceMember(wsId, member.email, online)
                 .onSuccess {
+                    logAudit(
+                        wsId,
+                        "REMOVE_MEMBER",
+                        AuditCategory.MEMBER,
+                        member.email,
+                        "Menghapus akses ${member.displayName} (${member.parsedRole.label})"
+                    )
                     _events.tryEmit("Akses ${member.displayName} telah dihapus.")
                 }
                 .onFailure { err ->
@@ -495,6 +640,14 @@ class StokOpnameViewModel(
             val online = isOnline.value
             repository.saveMasterItem(wsId, draft, online)
                 .onSuccess { id ->
+                    val isCreate = draft.id.isNullOrBlank()
+                    logAudit(
+                        wsId,
+                        if (isCreate) "CREATE_MASTER" else "UPDATE_MASTER",
+                        AuditCategory.MASTER,
+                        draft.itemCode,
+                        "${draft.description} (${draft.gudang.ifBlank { "-" }}/${draft.location.ifBlank { "-" }}) Qty: ${QtyUtils.formatQty(draft.qty)} ${draft.um}"
+                    )
                     _events.tryEmit(
                         if (online) "Master barang berhasil disimpan."
                         else "Disimpan offline. Akan tersinkron otomatis saat online."
@@ -508,8 +661,8 @@ class StokOpnameViewModel(
     }
 
     fun deleteMasterItem(item: MasterItem) {
-        if (!isDefaultAdmin) {
-            _events.tryEmit(DEFAULT_ADMIN_DELETE_ONLY_MSG)
+        if (!isAdmin.value) {
+            _events.tryEmit(ADMIN_ONLY_DELETE_MSG)
             return
         }
         val wsId = requireWorkspaceId() ?: return
@@ -517,6 +670,13 @@ class StokOpnameViewModel(
             val online = isOnline.value
             repository.deleteMasterItem(wsId, item.id, online)
                 .onSuccess {
+                    logAudit(
+                        wsId,
+                        "DELETE_MASTER",
+                        AuditCategory.MASTER,
+                        item.itemCode,
+                        "Menghapus \"${item.description}\" dari Master Data"
+                    )
                     _events.tryEmit(
                         if (online) "${item.description} dihapus dari master data."
                         else "${item.description} ditandai hapus (menunggu sinkron)."
@@ -528,9 +688,56 @@ class StokOpnameViewModel(
         }
     }
 
+    fun deleteSelectedMasterItems(itemIds: List<String>, onComplete: () -> Unit = {}) {
+        if (!isAdmin.value) {
+            _events.tryEmit(ADMIN_ONLY_DELETE_MSG)
+            return
+        }
+        if (_operationProgress.value != null) return
+        val wsId = requireWorkspaceId() ?: return
+        val targets = itemIds.distinct()
+        if (targets.isEmpty()) return
+        viewModelScope.launch {
+            val online = isOnline.value
+            _operationProgress.value = OperationProgress(
+                title = "Menghapus Item Terpilih",
+                detail = "Menyiapkan penghapusan…",
+                current = 0,
+                total = targets.size
+            )
+            try {
+                repository.deleteAllMasterItems(wsId, targets, online) { done, total ->
+                    _operationProgress.value = OperationProgress(
+                        title = "Menghapus Item Terpilih",
+                        detail = "Menghapus item terpilih dari Master Data…",
+                        current = done,
+                        total = total
+                    )
+                }.onSuccess { count ->
+                    logAudit(
+                        wsId,
+                        "DELETE_SELECTED_MASTER",
+                        AuditCategory.MASTER,
+                        "$count item terpilih",
+                        "Menghapus $count item terpilih dari Master Data"
+                    )
+                    _events.tryEmit(
+                        if (online) "$count item terpilih dihapus dari Master Data."
+                        else "$count item ditandai hapus (menunggu sinkron)."
+                    )
+                    onComplete()
+                }.onFailure { err ->
+                    _events.tryEmit(err.localizedMessage ?: "Gagal menghapus item terpilih.")
+                }
+            } finally {
+                _operationProgress.value = null
+            }
+        }
+    }
+
     fun deleteAllMasterItems(onComplete: () -> Unit = {}) {
-        if (!isDefaultAdmin) {
-            _events.tryEmit(DEFAULT_ADMIN_DELETE_ONLY_MSG)
+        if (!isAdmin.value) {
+            _events.tryEmit(ADMIN_ONLY_DELETE_MSG)
             return
         }
         if (_operationProgress.value != null) return
@@ -557,6 +764,13 @@ class StokOpnameViewModel(
                         total = total
                     )
                 }.onSuccess { count ->
+                    logAudit(
+                        wsId,
+                        "DELETE_ALL_MASTER",
+                        AuditCategory.MASTER,
+                        "$count item",
+                        "Menghapus seluruh Master Data ($count item)"
+                    )
                     _events.tryEmit(
                         if (online) "$count barang di Master Data berhasil dihapus. Akun & sesi opname tetap aman."
                         else "$count barang ditandai hapus (menunggu sinkron)."
@@ -618,6 +832,13 @@ class StokOpnameViewModel(
                         )
                     }
                 ).onSuccess { count ->
+                    logAudit(
+                        wsId,
+                        "IMPORT_MASTER",
+                        AuditCategory.MASTER,
+                        fileName,
+                        "Mengimpor $count item unik dari file $fileName"
+                    )
                     val dedupedDiff = result.items.size - count
                     val dedupNote = if (dedupedDiff > 0) " ($dedupedDiff baris duplikat digabung)" else ""
                     _events.tryEmit(
@@ -651,6 +872,13 @@ class StokOpnameViewModel(
             val online = isOnline.value
             repository.createSession(wsId, draft, creatorRole, online)
                 .onSuccess { sessionId ->
+                    logAudit(
+                        wsId,
+                        "CREATE_SESSION",
+                        AuditCategory.SESSION,
+                        draft.title,
+                        "Membuat sesi opname tanggal ${draft.sessionDate} (Counter: ${draft.picCounter}, Checker: ${draft.picChecker})"
+                    )
                     _events.tryEmit(
                         if (online) "Sesi opname berhasil dibuat."
                         else "Sesi dibuat offline. Siap input stok sekarang."
@@ -675,6 +903,13 @@ class StokOpnameViewModel(
             val online = isOnline.value
             repository.updateSessionMetadata(wsId, draft, online)
                 .onSuccess {
+                    logAudit(
+                        wsId,
+                        "UPDATE_SESSION",
+                        AuditCategory.SESSION,
+                        draft.title,
+                        "Memperbarui info sesi (Counter: ${draft.picCounter}, Checker: ${draft.picChecker})"
+                    )
                     _events.tryEmit(
                         if (online) "Informasi sesi diperbarui."
                         else "Perubahan sesi disimpan offline."
@@ -701,6 +936,13 @@ class StokOpnameViewModel(
             val online = isOnline.value
             repository.updateSessionStatus(wsId, session.id, SessionStatus.SELESAI, online)
                 .onSuccess {
+                    logAudit(
+                        wsId,
+                        "FINISH_SESSION",
+                        AuditCategory.SESSION,
+                        session.title,
+                        "Menyelesaikan & mengunci sesi milik ${session.creatorLabel}"
+                    )
                     _events.tryEmit(
                         if (online) "Sesi \"${session.title}\" berhasil diselesaikan & dikunci."
                         else "Sesi ditandai selesai (offline)."
@@ -717,12 +959,8 @@ class StokOpnameViewModel(
             finishSession(session)
             return
         }
-        if (!session.isCreatedBy(normalizedEmail)) {
-            _events.tryEmit(CREATOR_ONLY_EDIT_MSG)
-            return
-        }
         if (!isAdmin.value) {
-            _events.tryEmit("Hanya Admin pembuat sesi yang dapat membuka kembali sesi yang sudah selesai.")
+            _events.tryEmit("Hanya Admin Utama atau Co-Admin yang dapat membuka kembali sesi yang sudah selesai.")
             return
         }
         val wsId = requireWorkspaceId() ?: return
@@ -730,7 +968,14 @@ class StokOpnameViewModel(
             val online = isOnline.value
             repository.updateSessionStatus(wsId, session.id, SessionStatus.DRAFT, online)
                 .onSuccess {
-                    val label = "Sesi dibuka kembali untuk diedit."
+                    logAudit(
+                        wsId,
+                        "REOPEN_SESSION",
+                        AuditCategory.SESSION,
+                        session.title,
+                        "Membuka kembali sesi (SELESAI → DRAFT) milik ${session.creatorLabel}"
+                    )
+                    val label = "Sesi \"${session.title}\" dibuka kembali ke status Draft."
                     _events.tryEmit(if (online) label else "$label (offline)")
                 }
                 .onFailure { err ->
@@ -739,9 +984,95 @@ class StokOpnameViewModel(
         }
     }
 
+    fun archiveSession(session: OpnameSession, onArchived: () -> Unit = {}) {
+        if (!isAdmin.value) {
+            _events.tryEmit(ADMIN_ONLY_DELETE_MSG)
+            return
+        }
+        val wsId = requireWorkspaceId() ?: return
+        viewModelScope.launch {
+            val online = isOnline.value
+            val entries = if (_selectedSessionId.value == session.id && currentEntries.isNotEmpty()) {
+                currentEntries
+            } else {
+                repository.getEntriesForExport(wsId, session.id).getOrDefault(emptyList())
+            }
+            repository.archiveSessionWithEntries(wsId, session, entries, online)
+                .onSuccess {
+                    if (_selectedSessionId.value == session.id) {
+                        _selectedSessionId.value = null
+                    }
+                    logAudit(
+                        wsId,
+                        "ARCHIVE_SESSION",
+                        AuditCategory.ARCHIVE,
+                        session.title,
+                        "Memindahkan sesi (${entries.size} baris) ke Arsip 30 Hari"
+                    )
+                    _events.tryEmit(
+                        if (online) "Sesi \"${session.title}\" dipindahkan ke Arsip (30 hari)."
+                        else "Sesi diarsipkan offline (menunggu sinkron)."
+                    )
+                    onArchived()
+                }
+                .onFailure { err ->
+                    _events.tryEmit(err.localizedMessage ?: "Gagal mengarsipkan sesi.")
+                }
+        }
+    }
+
+    fun restoreArchivedSession(archive: ArchivedSession, onRestored: (String) -> Unit = {}) {
+        if (!isAdmin.value) return
+        val wsId = requireWorkspaceId() ?: return
+        viewModelScope.launch {
+            val online = isOnline.value
+            repository.restoreArchivedSession(wsId, archive, online)
+                .onSuccess { newId ->
+                    logAudit(
+                        wsId,
+                        "RESTORE_SESSION",
+                        AuditCategory.ARCHIVE,
+                        archive.title,
+                        "Memulihkan sesi dari arsip sebagai Draft (${archive.entryCount} baris)"
+                    )
+                    _events.tryEmit(
+                        if (online) "Sesi \"${archive.title}\" berhasil dipulihkan sebagai Draft."
+                        else "Sesi dipulihkan offline (menunggu sinkron)."
+                    )
+                    onRestored(newId)
+                }
+                .onFailure { err ->
+                    _events.tryEmit(err.localizedMessage ?: "Gagal memulihkan sesi dari arsip.")
+                }
+        }
+    }
+
+    fun permanentlyDeleteArchivedSession(archive: ArchivedSession, onDeleted: () -> Unit = {}) {
+        if (!isAdmin.value) return
+        val wsId = requireWorkspaceId() ?: return
+        viewModelScope.launch {
+            val online = isOnline.value
+            repository.permanentlyDeleteArchivedSession(wsId, archive.id, online)
+                .onSuccess {
+                    logAudit(
+                        wsId,
+                        "PURGE_ARCHIVE",
+                        AuditCategory.ARCHIVE,
+                        archive.title,
+                        "Menghapus permanen arsip sesi (${archive.entryCount} baris)"
+                    )
+                    _events.tryEmit("Arsip \"${archive.title}\" dihapus permanen.")
+                    onDeleted()
+                }
+                .onFailure { err ->
+                    _events.tryEmit(err.localizedMessage ?: "Gagal menghapus arsip sesi.")
+                }
+        }
+    }
+
     fun deleteSession(session: OpnameSession, onDeleted: () -> Unit = {}) {
-        if (!isDefaultAdmin) {
-            _events.tryEmit(DEFAULT_ADMIN_DELETE_ONLY_MSG)
+        if (!isAdmin.value) {
+            _events.tryEmit(ADMIN_ONLY_DELETE_MSG)
             return
         }
         val wsId = requireWorkspaceId() ?: return
@@ -759,8 +1090,15 @@ class StokOpnameViewModel(
                     if (_selectedSessionId.value == session.id) {
                         _selectedSessionId.value = null
                     }
+                    logAudit(
+                        wsId,
+                        "DELETE_SESSION",
+                        AuditCategory.SESSION,
+                        session.title,
+                        "Menghapus permanen sesi (${entryIds.size} baris)"
+                    )
                     _events.tryEmit(
-                        if (online) "Sesi \"${session.title}\" dihapus."
+                        if (online) "Sesi \"${session.title}\" dihapus permanen."
                         else "Sesi ditandai hapus (menunggu sinkron)."
                     )
                     onDeleted()
@@ -772,8 +1110,8 @@ class StokOpnameViewModel(
     }
 
     fun deleteAllSessions(onComplete: () -> Unit = {}) {
-        if (!isDefaultAdmin) {
-            _events.tryEmit(DEFAULT_ADMIN_DELETE_ONLY_MSG)
+        if (!isAdmin.value) {
+            _events.tryEmit(ADMIN_ONLY_DELETE_MSG)
             return
         }
         if (_operationProgress.value != null) return
@@ -829,6 +1167,15 @@ class StokOpnameViewModel(
                 }
                 val deleted = deletedCount.get()
                 val failed = failedCount.get()
+                if (deleted > 0) {
+                    logAudit(
+                        wsId,
+                        "DELETE_ALL_SESSIONS",
+                        AuditCategory.SESSION,
+                        "$deleted sesi",
+                        "Menghapus permanen $deleted sesi opname" + if (failed > 0) " ($failed gagal)" else ""
+                    )
+                }
                 when {
                     failed == 0 -> _events.tryEmit(
                         if (online) "$deleted sesi opname berhasil dihapus. Akun & Master Data tetap aman."
@@ -849,7 +1196,8 @@ class StokOpnameViewModel(
         masterItem: MasterItem,
         actualQty: Double,
         note: String,
-        silent: Boolean = false
+        silent: Boolean = false,
+        customer: String = masterItem.customer
     ) {
         if (isReadOnlyNonCreator(sessionId)) {
             _events.tryEmit(CREATOR_ONLY_EDIT_MSG)
@@ -865,7 +1213,8 @@ class StokOpnameViewModel(
                 actualQty = actualQty,
                 note = note,
                 currentEntries = currentEntries,
-                isOnline = online
+                isOnline = online,
+                customer = customer
             ).onSuccess {
                 scheduleSummaryReconciliation(wsId, sessionId)
                 if (!silent) {
@@ -919,7 +1268,8 @@ class StokOpnameViewModel(
         sessionId: String,
         entry: OpnameEntry,
         newActualQty: Double,
-        newNote: String = entry.note
+        newNote: String = entry.note,
+        newCustomer: String = entry.customer
     ) {
         if (isReadOnlyNonCreator(sessionId)) {
             _events.tryEmit(CREATOR_ONLY_EDIT_MSG)
@@ -935,7 +1285,8 @@ class StokOpnameViewModel(
                 newActualQty = newActualQty,
                 newNote = newNote,
                 currentEntries = currentEntries,
-                isOnline = online
+                isOnline = online,
+                newCustomer = newCustomer
             ).onSuccess {
                 scheduleSummaryReconciliation(wsId, sessionId)
             }.onFailure { err ->
@@ -1119,6 +1470,145 @@ class StokOpnameViewModel(
         }
     }
 
+    fun loadEntriesForPrint(
+        session: OpnameSession,
+        onReady: (List<OpnameEntry>) -> Unit
+    ) {
+        if (!isAdmin.value) {
+            _events.tryEmit("Hanya Admin yang dapat mencetak Berita Acara.")
+            return
+        }
+        val wsId = requireWorkspaceId() ?: return
+        if (_selectedSessionId.value == session.id && entriesState.value is UiState.Success) {
+            onReady(
+                currentEntries.sortedWith(
+                    compareBy<OpnameEntry>({ it.itemCode.lowercase() }, { it.description.lowercase() })
+                        .thenBy { it.countedAt ?: it.updatedAt ?: com.google.firebase.Timestamp(0, 0) }
+                )
+            )
+            return
+        }
+        viewModelScope.launch {
+            repository.getEntriesForExport(wsId, session.id)
+                .onSuccess { entries -> onReady(entries) }
+                .onFailure { err ->
+                    _events.tryEmit(err.localizedMessage ?: "Gagal memuat data sesi untuk dicetak.")
+                }
+        }
+    }
+
+    fun exportMasterWorkbook(
+        items: List<MasterItem> = currentMasterItems,
+        onReady: (fileName: String, bytes: ByteArray) -> Unit
+    ) {
+        if (!isAdmin.value) {
+            _events.tryEmit("Hanya Admin yang dapat mengekspor Master Data.")
+            return
+        }
+        if (items.isEmpty()) {
+            _events.tryEmit("Master Data masih kosong.")
+            return
+        }
+        if (_isExporting.value) return
+        val wsId = requireWorkspaceId() ?: return
+        viewModelScope.launch {
+            _isExporting.value = true
+            try {
+                val (fileName, bytes) = withContext(Dispatchers.Default) {
+                    val name = ExcelExporter.suggestedMasterFileName()
+                    val data = ExcelExporter.buildMasterDataWorkbookBytes(items)
+                    name to data
+                }
+                logAudit(
+                    wsId,
+                    "EXPORT_MASTER",
+                    AuditCategory.MASTER,
+                    fileName,
+                    "Mengekspor ${items.size} item Master Data ke Excel"
+                )
+                onReady(fileName, bytes)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _events.tryEmit(e.localizedMessage ?: "Gagal mengekspor Master Data.")
+            } finally {
+                _isExporting.value = false
+            }
+        }
+    }
+
+    fun exportWorkspaceBackupJson(
+        onReady: (fileName: String, bytes: ByteArray) -> Unit
+    ) {
+        if (!isAdmin.value) {
+            _events.tryEmit("Hanya Admin atau Co-Admin yang dapat membuat backup.")
+            return
+        }
+        if (_isExporting.value || _operationProgress.value != null) return
+        val ws = activeWorkspace.value ?: return
+        val sessions = currentSessions
+        val masters = currentMasterItems
+        val members = (membersState.value as? UiState.Success)?.data?.items.orEmpty()
+        viewModelScope.launch {
+            _isExporting.value = true
+            _operationProgress.value = OperationProgress(
+                title = "Membuat Backup JSON",
+                detail = "Mengambil seluruh data sesi…",
+                current = 0,
+                total = sessions.size.coerceAtLeast(1)
+            )
+            try {
+                val doneCount = AtomicInteger(0)
+                val pairs = mutableListOf<Pair<OpnameSession, List<OpnameEntry>>>()
+                for (chunk in sessions.chunked(BULK_CONCURRENCY)) {
+                    val chunkResults = coroutineScope {
+                        chunk.map { session ->
+                            async {
+                                val entries = repository.getEntriesForExport(ws.workspaceId, session.id)
+                                    .getOrDefault(emptyList())
+                                val done = doneCount.incrementAndGet()
+                                _operationProgress.value = OperationProgress(
+                                    title = "Membuat Backup JSON",
+                                    detail = "Membaca ${session.title}…",
+                                    current = done,
+                                    total = sessions.size.coerceAtLeast(1)
+                                )
+                                session to entries
+                            }
+                        }.awaitAll()
+                    }
+                    pairs.addAll(chunkResults)
+                }
+                val (fileName, bytes) = withContext(Dispatchers.Default) {
+                    val name = BackupAndReportHelper.suggestedBackupFileName()
+                    val data = BackupAndReportHelper.buildWorkspaceBackupJsonBytes(
+                        workspaceTitle = ws.title,
+                        exportedByEmail = normalizedEmail.ifBlank { currentUserEmail },
+                        masterItems = masters,
+                        members = members,
+                        sessionsWithEntries = pairs
+                    )
+                    name to data
+                }
+                logAudit(
+                    ws.workspaceId,
+                    "BACKUP_EXPORT",
+                    AuditCategory.BACKUP,
+                    fileName,
+                    "Backup JSON: ${masters.size} master, ${sessions.size} sesi, ${members.size} anggota"
+                )
+                onReady(fileName, bytes)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _events.tryEmit(e.localizedMessage ?: "Gagal membuat backup JSON.")
+            } finally {
+                _isExporting.value = false
+                _operationProgress.value = null
+            }
+        }
+    }
+
     private companion object {
         const val TAG = "StokOpnameVM"
         const val STOP_TIMEOUT_MS = 5000L
@@ -1126,8 +1616,8 @@ class StokOpnameViewModel(
         const val SUMMARY_RECONCILE_DELAY_MS = 900L
         const val CREATOR_ONLY_EDIT_MSG =
             "Hanya user yang membuat sesi stok opname ini yang dapat menginput atau mengedit."
-        const val DEFAULT_ADMIN_DELETE_ONLY_MSG =
-            "Hanya akun Admin Default (${AppConfig.DEFAULT_ADMIN_EMAIL}) yang dapat menghapus sesi atau master barang."
+        const val ADMIN_ONLY_DELETE_MSG =
+            "Hanya Admin Utama atau Co-Admin yang dapat menghapus sesi atau master barang."
         fun prefKey(uid: String, suffix: String) = "single_ws_${uid}_$suffix"
     }
 }

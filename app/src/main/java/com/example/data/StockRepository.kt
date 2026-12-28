@@ -13,8 +13,10 @@ import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.FirebaseFirestoreSettings
 import com.google.firebase.firestore.MetadataChanges
 import com.google.firebase.firestore.PersistentCacheSettings
+import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
+import java.util.Date
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -80,6 +82,15 @@ class StockRepository(
     private fun entriesCollection(workspaceId: String, sessionId: String) =
         sessionsCollection(workspaceId).document(sessionId).collection("entries")
 
+    private fun auditLogsCollection(workspaceId: String) =
+        workspaceRoot(workspaceId).collection("audit_logs")
+
+    private fun archivedSessionsCollection(workspaceId: String) =
+        workspaceRoot(workspaceId).collection("archived_sessions")
+
+    private fun archivedEntriesCollection(workspaceId: String, archiveId: String) =
+        archivedSessionsCollection(workspaceId).document(archiveId).collection("entries")
+
     private fun primaryConfigDoc() = db.collection("app_config").document("primary_workspace")
 
     suspend fun ensurePrimaryWorkspace(
@@ -90,6 +101,15 @@ class StockRepository(
         val path = "app_config/primary_workspace"
         return try {
             requireUserId()
+            // Do not overwrite an existing workspaceTitle that Admin Utama or Co-Admin may have renamed.
+            val existing = try {
+                primaryConfigDoc().get(Source.DEFAULT).await()
+            } catch (_: Exception) {
+                null
+            }
+            if (existing != null && existing.exists() && !existing.getString("workspaceId").isNullOrBlank()) {
+                return Result.success(Unit)
+            }
             val cleanTitle = workspaceTitle.trim().ifBlank { AppConfig.DEFAULT_WORKSPACE_TITLE }.take(100)
             val payload = mapOf(
                 "workspaceId" to workspaceId,
@@ -106,13 +126,47 @@ class StockRepository(
         }
     }
 
-    fun observePrimaryWorkspaceId(): Flow<String?> = flow {
+    suspend fun updateWorkspaceTitle(
+        workspaceId: String,
+        newTitle: String,
+        isOnline: Boolean
+    ): Result<String> {
+        val path = "app_config/primary_workspace"
+        return try {
+            requireUserId()
+            val cleanTitle = newTitle.trim().take(100)
+            require(cleanTitle.isNotEmpty()) { "Nama workspace wajib diisi." }
+            val payload = mapOf(
+                "workspaceId" to workspaceId,
+                "workspaceTitle" to cleanTitle,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            awaitWriteOrQueued(primaryConfigDoc().update(payload), isOnline)
+            Result.success(cleanTitle)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observePrimaryWorkspaceConfig(): Flow<PrimaryWorkspaceConfig?> = flow {
         val path = "app_config/primary_workspace"
         emitAll(
             primaryConfigDoc()
                 .snapshots(MetadataChanges.INCLUDE)
                 .map { snapshot ->
-                    snapshot.getString("workspaceId")?.takeIf { it.isNotBlank() }
+                    val wsId = snapshot.getString("workspaceId")?.takeIf { it.isNotBlank() }
+                    if (wsId == null) {
+                        null
+                    } else {
+                        val title = snapshot.getString("workspaceTitle")
+                            ?.trim()
+                            ?.takeIf { it.isNotBlank() }
+                            ?: AppConfig.DEFAULT_WORKSPACE_TITLE
+                        PrimaryWorkspaceConfig(workspaceId = wsId, workspaceTitle = title)
+                    }
                 }
                 .catch { error ->
                     val firestoreError = generateSequence(error) { it.cause }
@@ -127,6 +181,9 @@ class StockRepository(
                 }
         )
     }
+
+    fun observePrimaryWorkspaceId(): Flow<String?> =
+        observePrimaryWorkspaceConfig().map { it?.workspaceId }
 
     /**
      * Strictly verifies whether a signed-in Google account is allowed to enter the app.
@@ -541,6 +598,7 @@ class StockRepository(
             val um = draft.um.trim().ifBlank { "Pcs" }.take(24)
             val location = draft.location.trim().take(60)
             val gudang = draft.gudang.trim().take(80)
+            val customer = AppConfig.normalizeCustomerForItem(gudang, location, draft.customer)
             val qty = QtyUtils.clampQty(draft.qty)
 
             require(itemCode.isNotEmpty()) { "Item Code wajib diisi" }
@@ -559,6 +617,7 @@ class StockRepository(
                         "um" to um,
                         "location" to location,
                         "gudang" to gudang,
+                        "customer" to customer,
                         "qty" to qty,
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
@@ -572,6 +631,7 @@ class StockRepository(
                         "um" to um,
                         "location" to location,
                         "gudang" to gudang,
+                        "customer" to customer,
                         "qty" to qty,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
@@ -665,12 +725,15 @@ class StockRepository(
                 val description = draft.description.trim().take(160)
                 if (itemCode.isEmpty() || description.isEmpty()) continue
                 val key = MasterItemKey.of(itemCode, draft.gudang, draft.location)
+                val loc = draft.location.trim().take(60)
+                val wh = draft.gudang.trim().take(80)
                 dedupedByKey[key] = draft.copy(
                     itemCode = itemCode,
                     description = description,
                     um = draft.um.trim().ifBlank { "Pcs" }.take(24),
-                    location = draft.location.trim().take(60),
-                    gudang = draft.gudang.trim().take(80),
+                    location = loc,
+                    gudang = wh,
+                    customer = AppConfig.normalizeCustomerForItem(wh, loc, draft.customer),
                     qty = QtyUtils.clampQty(draft.qty)
                 )
             }
@@ -699,6 +762,7 @@ class StockRepository(
                                 "um" to draft.um,
                                 "location" to draft.location,
                                 "gudang" to draft.gudang,
+                                "customer" to draft.customer,
                                 "qty" to draft.qty,
                                 "updatedAt" to FieldValue.serverTimestamp()
                             )
@@ -714,6 +778,7 @@ class StockRepository(
                                 "um" to draft.um,
                                 "location" to draft.location,
                                 "gudang" to draft.gudang,
+                                "customer" to draft.customer,
                                 "qty" to draft.qty,
                                 "createdAt" to FieldValue.serverTimestamp(),
                                 "updatedAt" to FieldValue.serverTimestamp()
@@ -887,7 +952,8 @@ class StockRepository(
         actualQty: Double,
         note: String,
         currentEntries: List<OpnameEntry>,
-        isOnline: Boolean
+        isOnline: Boolean,
+        customer: String = masterItem.customer
     ): Result<Unit> {
         var docPath = "users/$workspaceId/opname_sessions/$sessionId/entries"
         return try {
@@ -900,6 +966,11 @@ class StockRepository(
             val systemQty = QtyUtils.clampQty(masterItem.qty)
             val variance = QtyUtils.computeVariance(clampedActual, systemQty)
             val cleanNote = note.trim().take(240)
+            val cleanCustomer = AppConfig.normalizeCustomerForItem(
+                masterItem.gudang,
+                masterItem.location,
+                customer
+            )
 
             // Always create a new entry document so repeated inputs for the same item
             // appear as separate lines instead of overwriting or summing.
@@ -916,6 +987,7 @@ class StockRepository(
                 um = masterItem.um,
                 location = masterItem.location,
                 gudang = masterItem.gudang,
+                customer = cleanCustomer,
                 systemQty = systemQty,
                 actualQty = clampedActual,
                 variance = variance,
@@ -934,6 +1006,7 @@ class StockRepository(
                     "um" to masterItem.um.ifBlank { "Pcs" }.take(24),
                     "location" to masterItem.location.take(60),
                     "gudang" to masterItem.gudang.take(80),
+                    "customer" to cleanCustomer,
                     "systemQty" to systemQty,
                     "actualQty" to clampedActual,
                     "variance" to variance,
@@ -983,6 +1056,7 @@ class StockRepository(
             val um = draft.um.trim().ifBlank { "Pcs" }.take(24)
             val location = draft.location.trim().take(60)
             val gudang = draft.gudang.trim().take(80)
+            val customer = AppConfig.normalizeCustomerForItem(gudang, location, draft.customer)
             val clampedActual = QtyUtils.clampQty(draft.actualQty)
             val systemQty = 0.0
             val variance = QtyUtils.computeVariance(clampedActual, systemQty)
@@ -1002,6 +1076,7 @@ class StockRepository(
                 um = um,
                 location = location,
                 gudang = gudang,
+                customer = customer,
                 systemQty = systemQty,
                 actualQty = clampedActual,
                 variance = variance,
@@ -1020,6 +1095,7 @@ class StockRepository(
                     "um" to um,
                     "location" to location,
                     "gudang" to gudang,
+                    "customer" to customer,
                     "systemQty" to systemQty,
                     "actualQty" to clampedActual,
                     "variance" to variance,
@@ -1056,7 +1132,8 @@ class StockRepository(
         newActualQty: Double,
         newNote: String,
         currentEntries: List<OpnameEntry>,
-        isOnline: Boolean
+        isOnline: Boolean,
+        newCustomer: String = entry.customer
     ): Result<Unit> {
         var docPath = "users/$workspaceId/opname_sessions/$sessionId/entries/${entry.id}"
         return try {
@@ -1065,6 +1142,11 @@ class StockRepository(
             val systemQty = if (entry.unlisted) 0.0 else QtyUtils.clampQty(entry.systemQty)
             val variance = QtyUtils.computeVariance(clampedActual, systemQty)
             val cleanNote = newNote.trim().take(240)
+            val cleanCustomer = AppConfig.normalizeCustomerForItem(
+                entry.gudang,
+                entry.location,
+                newCustomer
+            )
 
             val entryRef = entriesCollection(workspaceId, sessionId).document(entry.id)
             val sessionRef = sessionsCollection(workspaceId).document(sessionId)
@@ -1072,7 +1154,12 @@ class StockRepository(
 
             val projectedList = currentEntries.map {
                 if (it.id == entry.id) {
-                    it.copy(actualQty = clampedActual, variance = variance, note = cleanNote)
+                    it.copy(
+                        actualQty = clampedActual,
+                        variance = variance,
+                        note = cleanNote,
+                        customer = cleanCustomer
+                    )
                 } else it
             }
             val counts = SessionSummaryCounts.fromEntries(projectedList)
@@ -1084,6 +1171,7 @@ class StockRepository(
                     "actualQty" to clampedActual,
                     "variance" to variance,
                     "note" to cleanNote,
+                    "customer" to cleanCustomer,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             )
@@ -1221,6 +1309,354 @@ class StockRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeAuditLogs(workspaceId: String): Flow<SyncSnapshot<List<AuditLogEntry>>> = flow {
+        require(workspaceId.isNotBlank()) { "Workspace ID tidak valid" }
+        val path = "users/$workspaceId/audit_logs"
+        emitAll(
+            auditLogsCollection(workspaceId)
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .limit(200)
+                .snapshots(MetadataChanges.INCLUDE)
+                .map { snapshot ->
+                    val logs = snapshot.documents.mapNotNull { doc ->
+                        doc.toObject(
+                            AuditLogEntry::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        )
+                    }
+                    val pendingIds = snapshot.documents
+                        .filter { it.metadata.hasPendingWrites() }
+                        .map { it.id }
+                        .toSet()
+                    SyncSnapshot(
+                        items = logs,
+                        hasPendingWrites = snapshot.metadata.hasPendingWrites(),
+                        isFromCache = snapshot.metadata.isFromCache,
+                        pendingDocIds = pendingIds
+                    )
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val toLog = firestoreError ?: (error as? Exception)
+                    if (toLog != null && auth.currentUser != null) {
+                        handleFirestoreError(toLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+                .flowOn(Dispatchers.Default)
+        )
+    }
+
+    suspend fun recordAuditLog(
+        workspaceId: String,
+        action: String,
+        category: AuditCategory,
+        target: String,
+        detail: String,
+        isDefaultAdmin: Boolean,
+        isOnline: Boolean
+    ) {
+        try {
+            val email = auth.currentUser?.email.orEmpty().trim().lowercase()
+            if (email.isEmpty() || workspaceId.isBlank()) return
+            val docRef = auditLogsCollection(workspaceId).document()
+            val payload = mapOf(
+                "action" to action.trim().ifBlank { "ACTION" }.take(60),
+                "category" to category.wireValue,
+                "target" to target.trim().take(160),
+                "detail" to detail.trim().take(400),
+                "actorEmail" to email,
+                "actorRole" to if (isDefaultAdmin) "ADMIN_UTAMA" else "CO_ADMIN",
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+            awaitWriteOrQueued(docRef.set(payload), isOnline)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.w("StockRepository", "Audit log gagal dicatat (non-fatal): ${e.localizedMessage}")
+        }
+    }
+
+    fun observeArchivedSessions(workspaceId: String): Flow<SyncSnapshot<List<ArchivedSession>>> = flow {
+        require(workspaceId.isNotBlank()) { "Workspace ID tidak valid" }
+        val path = "users/$workspaceId/archived_sessions"
+        emitAll(
+            archivedSessionsCollection(workspaceId)
+                .orderBy("archivedAt", Query.Direction.DESCENDING)
+                .limit(100)
+                .snapshots(MetadataChanges.INCLUDE)
+                .map { snapshot ->
+                    val archives = snapshot.documents.mapNotNull { doc ->
+                        doc.toObject(
+                            ArchivedSession::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        )
+                    }
+                    val pendingIds = snapshot.documents
+                        .filter { it.metadata.hasPendingWrites() }
+                        .map { it.id }
+                        .toSet()
+                    SyncSnapshot(
+                        items = archives,
+                        hasPendingWrites = snapshot.metadata.hasPendingWrites(),
+                        isFromCache = snapshot.metadata.isFromCache,
+                        pendingDocIds = pendingIds
+                    )
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val toLog = firestoreError ?: (error as? Exception)
+                    if (toLog != null && auth.currentUser != null) {
+                        handleFirestoreError(toLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+                .flowOn(Dispatchers.Default)
+        )
+    }
+
+    suspend fun archiveSessionWithEntries(
+        workspaceId: String,
+        session: OpnameSession,
+        entries: List<OpnameEntry>,
+        isOnline: Boolean
+    ): Result<String> {
+        var docPath = "users/$workspaceId/archived_sessions"
+        return try {
+            requireUserId()
+            val actorEmail = auth.currentUser?.email.orEmpty().trim().lowercase()
+            require(actorEmail.isNotEmpty()) { "Email akun tidak ditemukan." }
+
+            val archiveRef = archivedSessionsCollection(workspaceId).document()
+            val archiveId = archiveRef.id
+            docPath = archiveRef.path
+
+            val expiresAt = Timestamp(
+                Date(System.currentTimeMillis() + AppConfig.ARCHIVE_RETENTION_DAYS * 24L * 60L * 60L * 1000L)
+            )
+            val safeCreatedByRole = if (session.createdByRole.equals(UserRole.PIC.wireValue, ignoreCase = true)) {
+                UserRole.PIC.wireValue
+            } else {
+                UserRole.ADMIN.wireValue
+            }
+            val safeStatus = if (session.parsedStatus == SessionStatus.SELESAI) {
+                SessionStatus.SELESAI.wireValue
+            } else {
+                SessionStatus.DRAFT.wireValue
+            }
+
+            val archivePayload = mapOf(
+                "originalSessionId" to session.id,
+                "sessionDate" to session.sessionDate.take(10),
+                "title" to session.title.trim().take(100),
+                "warehouse" to session.warehouse.trim().take(80),
+                "picCounter" to session.picCounter.trim().take(80),
+                "picChecker" to session.picChecker.trim().take(80),
+                "notes" to session.notes.trim().take(400),
+                "status" to safeStatus,
+                "totalItems" to session.totalItems.coerceAtLeast(0L),
+                "matchedItems" to session.matchedItems.coerceAtLeast(0L),
+                "varianceItems" to session.varianceItems.coerceAtLeast(0L),
+                "createdByRole" to safeCreatedByRole,
+                "createdByEmail" to session.createdByEmail.trim().lowercase().take(120),
+                "entryCount" to entries.size.toLong(),
+                "archivedByEmail" to actorEmail,
+                "archivedAt" to FieldValue.serverTimestamp(),
+                "expiresAt" to expiresAt
+            )
+            awaitWriteOrQueued(archiveRef.set(archivePayload), isOnline)
+
+            val now = Timestamp.now()
+            for (chunk in entries.chunked(350)) {
+                val batch = db.batch()
+                chunk.forEach { entry ->
+                    val targetRef = archivedEntriesCollection(workspaceId, archiveId).document(entry.id)
+                    val safeMasterId = entry.masterItemId.trim().replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
+                        .ifBlank { entry.id }
+                        .take(128)
+                    val systemQty = if (entry.unlisted) 0.0 else QtyUtils.clampQty(entry.systemQty)
+                    val actualQty = QtyUtils.clampQty(entry.actualQty)
+                    val variance = QtyUtils.computeVariance(actualQty, systemQty)
+                    val entryMap = mutableMapOf<String, Any>(
+                        "masterItemId" to safeMasterId,
+                        "itemCode" to entry.itemCode.trim().take(64).ifBlank { "ITEM" },
+                        "description" to entry.description.trim().take(160).ifBlank { "-" },
+                        "um" to entry.um.trim().ifBlank { "Pcs" }.take(24),
+                        "location" to entry.location.trim().take(60),
+                        "gudang" to entry.gudang.trim().take(80),
+                        "customer" to AppConfig.normalizeCustomerForItem(entry.gudang, entry.location, entry.customer),
+                        "systemQty" to systemQty,
+                        "actualQty" to actualQty,
+                        "variance" to variance,
+                        "note" to entry.note.trim().take(240),
+                        "countedAt" to (entry.countedAt?.takeIf { it.seconds <= now.seconds } ?: FieldValue.serverTimestamp()),
+                        "updatedAt" to (entry.updatedAt?.takeIf { it.seconds <= now.seconds } ?: FieldValue.serverTimestamp())
+                    )
+                    if (entry.unlisted) {
+                        entryMap["unlisted"] = true
+                    }
+                    batch.set(targetRef, entryMap)
+                }
+                awaitWriteOrQueued(batch.commit(), isOnline)
+            }
+
+            // Delete original entries & session header
+            for (chunk in entries.chunked(400)) {
+                val batch = db.batch()
+                chunk.forEach { entry ->
+                    batch.delete(entriesCollection(workspaceId, session.id).document(entry.id))
+                }
+                awaitWriteOrQueued(batch.commit(), isOnline)
+            }
+            awaitWriteOrQueued(sessionsCollection(workspaceId).document(session.id).delete(), isOnline)
+
+            Result.success(archiveId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun restoreArchivedSession(
+        workspaceId: String,
+        archive: ArchivedSession,
+        isOnline: Boolean
+    ): Result<String> {
+        var docPath = "users/$workspaceId/opname_sessions"
+        return try {
+            requireUserId()
+            val actorEmail = auth.currentUser?.email.orEmpty().trim().lowercase()
+            require(actorEmail.isNotEmpty()) { "Email akun tidak ditemukan." }
+
+            val archivedSnap = archivedEntriesCollection(workspaceId, archive.id)
+                .get(Source.DEFAULT)
+                .await()
+            val archivedEntries = archivedSnap.documents.mapNotNull { doc ->
+                doc.toObject(
+                    OpnameEntry::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                )
+            }
+
+            val counts = SessionSummaryCounts.fromEntries(archivedEntries)
+            val newSessionRef = sessionsCollection(workspaceId).document()
+            val newSessionId = newSessionRef.id
+            docPath = newSessionRef.path
+
+            val originalCreatorNote = if (
+                archive.createdByEmail.isNotBlank() &&
+                !archive.createdByEmail.equals(actorEmail, ignoreCase = true)
+            ) {
+                " [Dipulihkan dari arsip; pembuat awal: ${archive.createdByEmail}]"
+            } else {
+                ""
+            }
+            val combinedNotes = (archive.notes.trim() + originalCreatorNote).trim().take(400)
+
+            val sessionPayload = mapOf(
+                "sessionDate" to archive.sessionDate.take(10),
+                "title" to archive.title.trim().take(100),
+                "warehouse" to archive.warehouse.trim().take(80),
+                "picCounter" to archive.picCounter.trim().take(80),
+                "picChecker" to archive.picChecker.trim().take(80),
+                "notes" to combinedNotes,
+                "status" to SessionStatus.DRAFT.wireValue,
+                "totalItems" to counts.totalItems,
+                "matchedItems" to counts.matchedItems,
+                "varianceItems" to counts.varianceItems,
+                "createdByRole" to UserRole.ADMIN.wireValue,
+                "createdByEmail" to actorEmail,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            awaitWriteOrQueued(newSessionRef.set(sessionPayload), isOnline)
+
+            for (chunk in archivedEntries.chunked(350)) {
+                val batch = db.batch()
+                chunk.forEach { entry ->
+                    val entryRef = entriesCollection(workspaceId, newSessionId).document()
+                    val safeMasterId = entry.masterItemId.trim().replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
+                        .ifBlank { entryRef.id }
+                        .take(128)
+                    val systemQty = if (entry.unlisted) 0.0 else QtyUtils.clampQty(entry.systemQty)
+                    val actualQty = QtyUtils.clampQty(entry.actualQty)
+                    val variance = QtyUtils.computeVariance(actualQty, systemQty)
+                    val entryMap = mutableMapOf<String, Any>(
+                        "masterItemId" to safeMasterId,
+                        "itemCode" to entry.itemCode.trim().take(64).ifBlank { "ITEM" },
+                        "description" to entry.description.trim().take(160).ifBlank { "-" },
+                        "um" to entry.um.trim().ifBlank { "Pcs" }.take(24),
+                        "location" to entry.location.trim().take(60),
+                        "gudang" to entry.gudang.trim().take(80),
+                        "customer" to AppConfig.normalizeCustomerForItem(entry.gudang, entry.location, entry.customer),
+                        "systemQty" to systemQty,
+                        "actualQty" to actualQty,
+                        "variance" to variance,
+                        "note" to entry.note.trim().take(240),
+                        "countedAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    if (entry.unlisted) {
+                        entryMap["unlisted"] = true
+                    }
+                    batch.set(entryRef, entryMap)
+                }
+                awaitWriteOrQueued(batch.commit(), isOnline)
+            }
+
+            // Clean up archive document and its entries
+            for (chunk in archivedSnap.documents.chunked(400)) {
+                val batch = db.batch()
+                chunk.forEach { doc ->
+                    batch.delete(doc.reference)
+                }
+                awaitWriteOrQueued(batch.commit(), isOnline)
+            }
+            awaitWriteOrQueued(archivedSessionsCollection(workspaceId).document(archive.id).delete(), isOnline)
+
+            Result.success(newSessionId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun permanentlyDeleteArchivedSession(
+        workspaceId: String,
+        archiveId: String,
+        isOnline: Boolean
+    ): Result<Unit> {
+        val docPath = "users/$workspaceId/archived_sessions/$archiveId"
+        return try {
+            requireUserId()
+            val entriesSnap = archivedEntriesCollection(workspaceId, archiveId)
+                .get(Source.DEFAULT)
+                .await()
+            for (chunk in entriesSnap.documents.chunked(400)) {
+                val batch = db.batch()
+                chunk.forEach { doc -> batch.delete(doc.reference) }
+                awaitWriteOrQueued(batch.commit(), isOnline)
+            }
+            awaitWriteOrQueued(archivedSessionsCollection(workspaceId).document(archiveId).delete(), isOnline)
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
             Result.failure(e)
         }
     }

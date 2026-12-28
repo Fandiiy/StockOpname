@@ -63,6 +63,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.auth.signOut
 import com.example.data.AppConfig
+import com.example.data.BackupAndReportHelper
 import com.example.data.ExcelExporter
 import com.example.data.NetworkMonitor
 import com.example.data.StockRepository
@@ -71,6 +72,7 @@ import com.example.data.WorkspaceAccessState
 import com.example.ui.StokOpnameViewModel
 import com.example.ui.components.OperationProgressDialog
 import com.example.ui.components.SessionFormDialog
+import com.example.ui.screens.AuditArchiveScreen
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.CheckingAccessScreen
 import com.example.ui.screens.MasterDataScreen
@@ -107,6 +109,12 @@ private enum class AppTab(
     MASTER(R.string.nav_master, Icons.Rounded.Inventory2, Icons.Outlined.Inventory2),
     REPORTS(R.string.nav_reports, Icons.Rounded.Assessment, Icons.Outlined.Assessment)
 }
+
+private data class PendingExport(
+    val fileName: String,
+    val mimeType: String,
+    val bytes: ByteArray
+)
 
 @Composable
 private fun AppContent() {
@@ -209,6 +217,8 @@ private fun StokOpnameShell(
             val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
             val isAdmin by viewModel.isAdmin.collectAsStateWithLifecycle()
             val membersState by viewModel.membersState.collectAsStateWithLifecycle()
+            val auditLogsState by viewModel.auditLogsState.collectAsStateWithLifecycle()
+            val archivedSessionsState by viewModel.archivedSessionsState.collectAsStateWithLifecycle()
             val masterItemsState by viewModel.masterItemsState.collectAsStateWithLifecycle()
             val sessionsState by viewModel.sessionsState.collectAsStateWithLifecycle()
             val entriesState by viewModel.entriesState.collectAsStateWithLifecycle()
@@ -230,13 +240,15 @@ private fun StokOpnameShell(
             var showCreateSessionDialog by remember { mutableStateOf(false) }
             var showAddMasterDialog by remember { mutableStateOf(false) }
             var showRoleManagement by remember { mutableStateOf(false) }
-            var pendingExport by remember { mutableStateOf<Pair<String, ByteArray>?>(null) }
+            var showAuditArchive by remember { mutableStateOf(false) }
+            var pendingExport by remember { mutableStateOf<PendingExport?>(null) }
 
             // Immediately eject PIC from Admin-only tabs/screens if role changes live.
             LaunchedEffect(isAdmin) {
                 if (!isAdmin) {
                     if (currentTab == AppTab.MASTER) currentTab = AppTab.OPNAME
                     showRoleManagement = false
+                    showAuditArchive = false
                     showAddMasterDialog = false
                 }
             }
@@ -245,20 +257,21 @@ private fun StokOpnameShell(
                 if (isAdmin) AppTab.entries else listOf(AppTab.OPNAME, AppTab.REPORTS)
             }
 
-            val saveDocumentLauncher = rememberLauncherForActivityResult(
-                contract = ActivityResultContracts.CreateDocument(ExcelExporter.XLSX_MIME)
-            ) { uri ->
-                val export = pendingExport
-                pendingExport = null
+            fun writeExportToUri(uri: android.net.Uri?, export: PendingExport?) {
                 if (uri != null && export != null) {
                     scope.launch {
                         try {
                             withContext(Dispatchers.IO) {
                                 context.contentResolver.openOutputStream(uri)?.use { stream ->
-                                    stream.write(export.second)
+                                    stream.write(export.bytes)
                                 }
                             }
-                            viewModel.emitMessage("Laporan Excel tersimpan: ${export.first}")
+                            val label = if (export.mimeType == ExcelExporter.JSON_MIME) {
+                                "Backup JSON tersimpan"
+                            } else {
+                                "Laporan Excel tersimpan"
+                            }
+                            viewModel.emitMessage("$label: ${export.fileName}")
                         } catch (e: Exception) {
                             viewModel.emitMessage("Gagal menyimpan file: ${e.localizedMessage ?: "error"}")
                         }
@@ -266,14 +279,34 @@ private fun StokOpnameShell(
                 }
             }
 
+            val saveDocumentLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.CreateDocument(ExcelExporter.XLSX_MIME)
+            ) { uri ->
+                val export = pendingExport
+                pendingExport = null
+                writeExportToUri(uri, export)
+            }
+
+            val saveJsonLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.CreateDocument(ExcelExporter.JSON_MIME)
+            ) { uri ->
+                val export = pendingExport
+                pendingExport = null
+                writeExportToUri(uri, export)
+            }
+
             val allMasterItems = (masterItemsState as? UiState.Success)?.data?.items.orEmpty()
             val allSessions = (sessionsState as? UiState.Success)?.data?.items.orEmpty()
             val memberCount = (membersState as? UiState.Success)?.data?.items
                 ?.count { !AppConfig.isDefaultAdminEmail(it.email) } ?: 0
+            val auditCount = (auditLogsState as? UiState.Success)?.data?.items?.size ?: 0
+            val archiveCount = (archivedSessionsState as? UiState.Success)?.data?.items?.size ?: 0
             val activeSession = remember(allSessions, selectedSessionId) {
                 allSessions.firstOrNull { it.id == selectedSessionId }
             }
-            val inSubScreen = activeSession != null || (showRoleManagement && isAdmin)
+            val inSubScreen = activeSession != null ||
+                (showRoleManagement && isAdmin) ||
+                (showAuditArchive && isAdmin)
 
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val useRail = maxWidth >= 600.dp
@@ -391,6 +424,25 @@ private fun StokOpnameShell(
                                     )
                                 }
 
+                                showAuditArchive && isAdmin -> {
+                                    AuditArchiveScreen(
+                                        workspace = activeWorkspace,
+                                        auditLogsState = auditLogsState,
+                                        archivedSessionsState = archivedSessionsState,
+                                        onBack = { showAuditArchive = false },
+                                        onRestoreArchive = { archive ->
+                                            viewModel.restoreArchivedSession(archive) {
+                                                showAuditArchive = false
+                                                currentTab = AppTab.OPNAME
+                                            }
+                                        },
+                                        onPurgeArchive = { archive ->
+                                            viewModel.permanentlyDeleteArchivedSession(archive)
+                                        },
+                                        modifier = contentMod
+                                    )
+                                }
+
                                 activeSession != null -> {
                                     SessionDetailScreen(
                                         session = activeSession,
@@ -405,24 +457,44 @@ private fun StokOpnameShell(
                                         onBack = { viewModel.selectSession(null) },
                                         onExportExcel = {
                                             viewModel.exportSessionWorkbook(activeSession) { fileName, bytes ->
-                                                pendingExport = fileName to bytes
+                                                pendingExport = PendingExport(fileName, ExcelExporter.XLSX_MIME, bytes)
+                                            }
+                                        },
+                                        onPrintBeritaAcara = {
+                                            viewModel.loadEntriesForPrint(activeSession) { entries ->
+                                                BackupAndReportHelper.printBeritaAcara(
+                                                    context = context,
+                                                    workspaceTitle = activeWorkspace.title,
+                                                    session = activeSession,
+                                                    entries = entries,
+                                                    printedByEmail = userEmail,
+                                                    onError = { err -> viewModel.emitMessage(err) }
+                                                )
                                             }
                                         },
                                         onUpdateSession = { draft -> viewModel.updateSessionMetadata(draft) },
                                         onToggleStatus = { viewModel.toggleSessionStatus(activeSession) },
                                         onFinishSession = { viewModel.finishSession(activeSession) },
+                                        onArchiveSession = { viewModel.archiveSession(activeSession) },
                                         onDeleteSession = { viewModel.deleteSession(activeSession) },
-                                        onRecordMasterItem = { master, qty, note, silent ->
+                                        onRecordMasterItem = { master, qty, note, silent, customer ->
                                             viewModel.recordMasterItemCount(
                                                 sessionId = activeSession.id,
                                                 masterItem = master,
                                                 actualQty = qty,
                                                 note = note,
-                                                silent = silent
+                                                silent = silent,
+                                                customer = customer
                                             )
                                         },
-                                        onAdjustEntry = { entry, qty, note ->
-                                            viewModel.adjustEntryStock(activeSession.id, entry, qty, note)
+                                        onAdjustEntry = { entry, qty, note, customer ->
+                                            viewModel.adjustEntryStock(
+                                                sessionId = activeSession.id,
+                                                entry = entry,
+                                                newActualQty = qty,
+                                                newNote = note,
+                                                newCustomer = customer
+                                            )
                                         },
                                         onDeleteEntry = { entry ->
                                             viewModel.deleteEntry(activeSession.id, entry)
@@ -439,6 +511,7 @@ private fun StokOpnameShell(
                                                     um = draft.um,
                                                     location = draft.location,
                                                     gudang = draft.gudang,
+                                                    customer = draft.customer,
                                                     qty = draft.qty
                                                 )
                                                 onCreated(created)
@@ -466,6 +539,9 @@ private fun StokOpnameShell(
                                                 onOpenRoleManagement = {
                                                     if (isAdmin) showRoleManagement = true
                                                 },
+                                                onOpenAuditArchive = {
+                                                    if (isAdmin) showAuditArchive = true
+                                                },
                                                 onSyncClick = { viewModel.syncNow() },
                                                 onCreateSessionClick = { showCreateSessionDialog = true },
                                                 onOpenMasterClick = {
@@ -476,8 +552,11 @@ private fun StokOpnameShell(
                                                 },
                                                 onExportSessionClick = { session ->
                                                     viewModel.exportSessionWorkbook(session) { fileName, bytes ->
-                                                        pendingExport = fileName to bytes
+                                                        pendingExport = PendingExport(fileName, ExcelExporter.XLSX_MIME, bytes)
                                                     }
+                                                },
+                                                onArchiveSessionClick = { session ->
+                                                    viewModel.archiveSession(session)
                                                 },
                                                 onDeleteSessionClick = { session ->
                                                     viewModel.deleteSession(session)
@@ -501,7 +580,15 @@ private fun StokOpnameShell(
                                                     onSyncClick = { viewModel.syncNow() },
                                                     onSaveMasterItem = { viewModel.saveMasterItem(it) },
                                                     onDeleteMasterItem = { viewModel.deleteMasterItem(it) },
+                                                    onDeleteSelectedMasterItems = { ids, onDone ->
+                                                        viewModel.deleteSelectedMasterItems(ids, onDone)
+                                                    },
                                                     onDeleteAllMasterItems = { viewModel.deleteAllMasterItems() },
+                                                    onExportMasterExcel = { items ->
+                                                        viewModel.exportMasterWorkbook(items) { fileName, bytes ->
+                                                            pendingExport = PendingExport(fileName, ExcelExporter.XLSX_MIME, bytes)
+                                                        }
+                                                    },
                                                     onImportFile = { name, bytes ->
                                                         viewModel.importMasterFile(name, bytes)
                                                     },
@@ -529,24 +616,55 @@ private fun StokOpnameShell(
                                                 lastSyncedLabel = lastSyncedLabel,
                                                 sessions = allSessions,
                                                 masterCount = allMasterItems.size,
+                                                auditCount = auditCount,
+                                                archiveCount = archiveCount,
                                                 onOpenRoleManagement = {
                                                     if (isAdmin) showRoleManagement = true
+                                                },
+                                                onOpenAuditArchive = {
+                                                    if (isAdmin) showAuditArchive = true
+                                                },
+                                                onRenameWorkspace = { newTitle ->
+                                                    viewModel.updateWorkspaceTitle(newTitle)
                                                 },
                                                 onSyncNow = { viewModel.syncNow() },
                                                 onExportSession = { session ->
                                                     viewModel.exportSessionWorkbook(session) { fileName, bytes ->
-                                                        pendingExport = fileName to bytes
+                                                        pendingExport = PendingExport(fileName, ExcelExporter.XLSX_MIME, bytes)
+                                                    }
+                                                },
+                                                onPrintSessionBeritaAcara = { session ->
+                                                    viewModel.loadEntriesForPrint(session) { entries ->
+                                                        BackupAndReportHelper.printBeritaAcara(
+                                                            context = context,
+                                                            workspaceTitle = activeWorkspace.title,
+                                                            session = session,
+                                                            entries = entries,
+                                                            printedByEmail = userEmail,
+                                                            onError = { err -> viewModel.emitMessage(err) }
+                                                        )
                                                     }
                                                 },
                                                 onExportAllRecap = {
                                                     viewModel.exportAllSessionsRecap { fileName, bytes ->
-                                                        pendingExport = fileName to bytes
+                                                        pendingExport = PendingExport(fileName, ExcelExporter.XLSX_MIME, bytes)
+                                                    }
+                                                },
+                                                onExportMasterExcel = {
+                                                    viewModel.exportMasterWorkbook { fileName, bytes ->
+                                                        pendingExport = PendingExport(fileName, ExcelExporter.XLSX_MIME, bytes)
+                                                    }
+                                                },
+                                                onExportBackupJson = {
+                                                    viewModel.exportWorkspaceBackupJson { fileName, bytes ->
+                                                        pendingExport = PendingExport(fileName, ExcelExporter.JSON_MIME, bytes)
                                                     }
                                                 },
                                                 onDeleteAllSessions = { viewModel.deleteAllSessions() },
                                                 onDeleteAllMasterItems = { viewModel.deleteAllMasterItems() },
                                                 onSignOut = {
                                                     showRoleManagement = false
+                                                    showAuditArchive = false
                                                     viewModel.selectSession(null)
                                                     signOut(credentialManager, scope)
                                                 },
@@ -573,12 +691,13 @@ private fun StokOpnameShell(
 
             // Export options dialog (Admin only — Save to Device via SAF OR Share via FileProvider)
             if (isAdmin) {
-                pendingExport?.let { (fileName, bytes) ->
+                pendingExport?.let { export ->
+                    val isJson = export.mimeType == ExcelExporter.JSON_MIME
                     AlertDialog(
                         onDismissRequest = { pendingExport = null },
-                        title = { Text("Laporan Excel Siap") },
+                        title = { Text(if (isJson) "Backup JSON Siap" else "Laporan Excel Siap") },
                         text = {
-                            Text("File \"$fileName\" (${bytes.size / 1024 + 1} KB) siap disimpan ke perangkat atau dibagikan ke WhatsApp / Email / Drive.")
+                            Text("File \"${export.fileName}\" (${export.bytes.size / 1024 + 1} KB) siap disimpan ke perangkat atau dibagikan ke WhatsApp / Email / Drive.")
                         },
                         confirmButton = {
                             Button(
@@ -586,11 +705,18 @@ private fun StokOpnameShell(
                                     scope.launch {
                                         try {
                                             val tempFile = withContext(Dispatchers.IO) {
-                                                ExcelExporter.saveTempWorkbook(context, fileName, bytes)
+                                                ExcelExporter.saveTempWorkbook(context, export.fileName, export.bytes)
                                             }
-                                            val shareIntent = ExcelExporter.createShareIntent(context, tempFile)
+                                            val shareIntent = ExcelExporter.createShareIntent(
+                                                context,
+                                                tempFile,
+                                                export.mimeType
+                                            )
                                             context.startActivity(
-                                                android.content.Intent.createChooser(shareIntent, "Bagikan Laporan Excel")
+                                                android.content.Intent.createChooser(
+                                                    shareIntent,
+                                                    if (isJson) "Bagikan Backup JSON" else "Bagikan Laporan Excel"
+                                                )
                                             )
                                         } catch (e: Exception) {
                                             viewModel.emitMessage("Gagal membagikan file: ${e.localizedMessage ?: "error"}")
@@ -607,7 +733,13 @@ private fun StokOpnameShell(
                         },
                         dismissButton = {
                             OutlinedButton(
-                                onClick = { saveDocumentLauncher.launch(fileName) },
+                                onClick = {
+                                    if (isJson) {
+                                        saveJsonLauncher.launch(export.fileName)
+                                    } else {
+                                        saveDocumentLauncher.launch(export.fileName)
+                                    }
+                                },
                                 modifier = Modifier.testTag("export_save_button")
                             ) {
                                 Icon(Icons.Rounded.FileDownload, contentDescription = null)

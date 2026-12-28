@@ -47,6 +47,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.data.AppConfig
 import com.example.data.MasterItem
 import com.example.data.MasterItemDraft
 import com.example.data.OpnameSession
@@ -263,8 +264,10 @@ fun MasterItemFormDialog(
     var um by remember { mutableStateOf(existing?.um?.ifBlank { "Pcs" } ?: "Pcs") }
     var location by remember { mutableStateOf(existing?.location ?: "") }
     var gudang by remember { mutableStateOf(existing?.gudang ?: "") }
+    var customer by remember { mutableStateOf(existing?.customer ?: "") }
     var qtyText by remember { mutableStateOf(existing?.let { QtyUtils.formatQty(it.qty) } ?: "0") }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    val isDpilMfg = AppConfig.isDpilMfg(gudang, location)
 
     val quickUnits = remember { listOf("Pcs", "Dus", "Box", "Pack", "Kg", "Liter", "Unit") }
 
@@ -371,13 +374,27 @@ fun MasterItemFormDialog(
                     value = location,
                     onValueChange = { location = it.take(60) },
                     label = { Text("Location") },
-                    placeholder = { Text("Contoh: PFG") },
+                    placeholder = { Text("Contoh: PFG atau MFG") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("master_location_input")
                 )
+
+                if (isDpilMfg) {
+                    OutlinedTextField(
+                        value = customer,
+                        onValueChange = { customer = it.take(120) },
+                        label = { Text("Nama Customer (Khusus DPIL + MFG)") },
+                        placeholder = { Text("Contoh: PT Contoh Customer") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("master_customer_input")
+                    )
+                }
 
                 OutlinedTextField(
                     value = qtyText,
@@ -419,7 +436,8 @@ fun MasterItemFormDialog(
                                 um = um.trim().ifBlank { "Pcs" },
                                 location = location.trim(),
                                 gudang = gudang.trim(),
-                                qty = QtyUtils.parseInputQty(qtyText) ?: 0.0
+                                qty = QtyUtils.parseInputQty(qtyText) ?: 0.0,
+                                customer = AppConfig.normalizeCustomerForItem(gudang, location, customer)
                             )
                         )
                     }
@@ -447,6 +465,7 @@ fun CountInputDialog(
     systemQty: Double,
     initialActual: Double,
     initialNote: String,
+    initialCustomer: String = "",
     showSystemQty: Boolean = true,
     isUnlisted: Boolean = false,
     currentStockQty: Double? = null,
@@ -454,7 +473,7 @@ fun CountInputDialog(
     totalInputtedQty: Double = 0.0,
     isNewLine: Boolean = true,
     onDismiss: () -> Unit,
-    onConfirm: (actualQty: Double, note: String) -> Unit
+    onConfirm: (actualQty: Double, note: String, customer: String) -> Unit
 ) {
     var qtyText by remember {
         mutableStateOf(
@@ -466,6 +485,8 @@ fun CountInputDialog(
         )
     }
     var note by remember { mutableStateOf(initialNote) }
+    var customer by remember(initialCustomer) { mutableStateOf(initialCustomer) }
+    val isDpilMfg = AppConfig.isDpilMfg(gudang, location)
     val currentQty = QtyUtils.parseInputQty(qtyText) ?: 0.0
     val variance = QtyUtils.computeVariance(currentQty, systemQty)
     val metaLine = listOfNotNull(
@@ -712,6 +733,20 @@ fun CountInputDialog(
                     ) { Text("0") }
                 }
 
+                if (isDpilMfg) {
+                    OutlinedTextField(
+                        value = customer,
+                        onValueChange = { customer = it.take(120) },
+                        label = { Text("Nama Customer (Khusus DPIL + MFG)") },
+                        placeholder = { Text("Contoh: PT Contoh Customer") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("count_dialog_customer_input")
+                    )
+                }
+
                 OutlinedTextField(
                     value = note,
                     onValueChange = { note = it.take(240) },
@@ -726,7 +761,13 @@ fun CountInputDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onConfirm(currentQty, note.trim()) },
+                onClick = {
+                    onConfirm(
+                        currentQty,
+                        note.trim(),
+                        AppConfig.normalizeCustomerForItem(gudang, location, customer)
+                    )
+                },
                 modifier = Modifier.testTag("count_dialog_save_button")
             ) {
                 Text(if (isNewLine && previousLineCount > 0) "Tambah Baris" else "Simpan Stok")
@@ -739,3 +780,208 @@ fun CountInputDialog(
         }
     )
 }
+
+@Composable
+fun TypedConfirmDialog(
+    title: String,
+    message: String,
+    confirmKeyword: String = "HAPUS",
+    confirmLabel: String = "Hapus Permanen",
+    tagPrefix: String = "typed_confirm",
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    var typed by remember { mutableStateOf("") }
+    val isMatch = typed.trim().uppercase() == confirmKeyword.uppercase()
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.error
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                OutlinedTextField(
+                    value = typed,
+                    onValueChange = { typed = it.take(32) },
+                    label = { Text("Ketik \"$confirmKeyword\" untuk konfirmasi") },
+                    placeholder = { Text(confirmKeyword) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("${tagPrefix}_input")
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                enabled = isMatch,
+                colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.error,
+                    contentColor = MaterialTheme.colorScheme.onError
+                ),
+                modifier = Modifier.testTag("${tagPrefix}_confirm_button")
+            ) {
+                Text(confirmLabel)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Batal")
+            }
+        }
+    )
+}
+
+@Composable
+fun SessionArchiveOrDeleteDialog(
+    session: OpnameSession,
+    entryCount: Int? = null,
+    onDismiss: () -> Unit,
+    onArchive: () -> Unit,
+    onDeletePermanently: () -> Unit
+) {
+    val countText = entryCount?.let { "$it baris data" } ?: "${session.totalItems} item unik"
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Arsipkan atau Hapus Sesi?") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Pilih tindakan untuk sesi \"${session.title}\" ($countText):",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "Arsipkan 30 Hari (Disarankan)",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = "Sesi disembunyikan dari daftar aktif dan tetap bisa dipulihkan kapan saja dari menu Audit & Arsip.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Text(
+                    text = "Atau hapus permanen (membutuhkan konfirmasi ketik HAPUS).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onArchive,
+                modifier = Modifier.testTag("dialog_archive_session_button")
+            ) {
+                Text("Arsipkan")
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(
+                    onClick = onDeletePermanently,
+                    colors = androidx.compose.material3.ButtonDefaults.textButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error
+                    ),
+                    modifier = Modifier.testTag("dialog_permanent_delete_session_button")
+                ) {
+                    Text("Hapus Permanen")
+                }
+                TextButton(onClick = onDismiss) {
+                    Text("Batal")
+                }
+            }
+        }
+    )
+}
+
+@Composable
+fun WorkspaceTitleDialog(
+    currentTitle: String,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit
+) {
+    var title by remember { mutableStateOf(currentTitle) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Ubah Nama Workspace") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Perubahan ini akan terlihat oleh semua akun (Admin Utama, Co-Admin, dan PIC).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it.take(100); errorMsg = null },
+                    label = { Text("Nama Workspace *") },
+                    placeholder = { Text("Contoh: Gudang Utama Jakarta") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("workspace_title_input")
+                )
+                if (errorMsg != null) {
+                    Text(
+                        text = errorMsg!!,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val clean = title.trim()
+                    if (clean.isEmpty()) {
+                        errorMsg = "Nama workspace tidak boleh kosong."
+                    } else {
+                        onSave(clean)
+                    }
+                },
+                modifier = Modifier.testTag("workspace_title_save_button")
+            ) {
+                Text("Simpan")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Batal")
+            }
+        }
+    )
+}
+

@@ -36,6 +36,7 @@ object MasterImportParser {
         "Description",
         "U/M",
         "Location",
+        "Customer",
         "Location On Hand"
     )
 
@@ -47,8 +48,9 @@ object MasterImportParser {
 
     fun buildMasterTemplateCsv(): String = buildString {
         appendLine(TEMPLATE_HEADERS.joinToString(","))
-        appendLine("DPIL,DP-330S-T,330S 50M,RL,PFG,995")
-        appendLine("DPIL,DP-S01L-S,S01L 1050,RL,PFG,6")
+        appendLine("DPIL,DP-330S-T,330S 50M,RL,PFG,,995")
+        appendLine("DPIL,DP-S01L-S,S01L 1050,RL,PFG,,6")
+        appendLine("DPIL,DP-MFG-001,CONTOH BARANG MFG,PCS,MFG,PT Contoh Customer,10")
     }
 
     private fun writeMasterTemplateWorkbook(outputStream: OutputStream) {
@@ -65,8 +67,9 @@ object MasterImportParser {
 
     private fun buildTemplateSheetXml(): String {
         val sampleRows = listOf(
-            listOf("DPIL", "DP-330S-T", "330S 50M", "RL", "PFG", "995"),
-            listOf("DPIL", "DP-S01L-S", "S01L 1050", "RL", "PFG", "6")
+            listOf("DPIL", "DP-330S-T", "330S 50M", "RL", "PFG", "", "995"),
+            listOf("DPIL", "DP-S01L-S", "S01L 1050", "RL", "PFG", "", "6"),
+            listOf("DPIL", "DP-MFG-001", "CONTOH BARANG MFG", "PCS", "MFG", "PT Contoh Customer", "10")
         )
         val sb = StringBuilder()
         sb.append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
@@ -79,12 +82,13 @@ object MasterImportParser {
                 """<col min="3" max="3" width="38" customWidth="1"/>""" +
                 """<col min="4" max="4" width="12" customWidth="1"/>""" +
                 """<col min="5" max="5" width="16" customWidth="1"/>""" +
-                """<col min="6" max="6" width="20" customWidth="1"/>""" +
+                """<col min="6" max="6" width="24" customWidth="1"/>""" +
+                """<col min="7" max="7" width="20" customWidth="1"/>""" +
                 """</cols>"""
         )
         sb.append("<sheetData>")
 
-        // Row 1: Yellow headers matching the user's screenshot
+        // Row 1: Yellow headers matching the master import template
         sb.append("""<row r="1" ht="22" customHeight="1">""")
         TEMPLATE_HEADERS.forEachIndexed { idx, header ->
             val ref = "${colLetter(idx)}1"
@@ -92,13 +96,13 @@ object MasterImportParser {
         }
         sb.append("</row>")
 
-        // Sample rows so user immediately sees expected column values
+        // Sample rows so user immediately sees expected column values (Customer filled for DPIL + MFG)
         sampleRows.forEachIndexed { rIdx, row ->
             val excelRow = rIdx + 2
             sb.append("""<row r="$excelRow">""")
             row.forEachIndexed { cIdx, value ->
                 val ref = "${colLetter(cIdx)}$excelRow"
-                if (cIdx == 5) {
+                if (cIdx == 6) {
                     sb.append("""<c r="$ref" s="3"><v>${value}</v></c>""")
                 } else {
                     sb.append("""<c r="$ref" t="inlineStr" s="2"><is><t>${escapeXml(value)}</t></is></c>""")
@@ -198,6 +202,7 @@ object MasterImportParser {
         val itemCol: Int?,
         val descriptionCol: Int?,
         val locationCol: Int?,
+        val customerCol: Int?,
         val qtyCol: Int?,
         val umCol: Int?,
         val matchedLabels: List<String>,
@@ -220,6 +225,8 @@ object MasterImportParser {
 
                 val gudang = headerMap.warehouseCol?.let { row.getOrNull(it) }.orEmpty().trim()
                 val location = headerMap.locationCol?.let { row.getOrNull(it) }.orEmpty().trim()
+                val rawCustomer = headerMap.customerCol?.let { row.getOrNull(it) }.orEmpty().trim()
+                val customer = AppConfig.normalizeCustomerForItem(gudang, location, rawCustomer)
                 val rawQty = headerMap.qtyCol?.let { row.getOrNull(it) }.orEmpty().trim()
                 val qty = parseQty(rawQty)
                 val um = headerMap.umCol?.let { row.getOrNull(it) }.orEmpty().trim().ifBlank { "Pcs" }
@@ -230,7 +237,8 @@ object MasterImportParser {
                     um = um,
                     location = location,
                     gudang = gudang,
-                    qty = qty
+                    qty = qty,
+                    customer = customer
                 )
             }
             return MasterImportResult(
@@ -243,7 +251,9 @@ object MasterImportParser {
             )
         }
 
-        // Headerless 6-column positional fallback: Warehouse, Item, Description, U/M, Location, Location On Hand
+        // Headerless positional fallback:
+        // 7+ columns: Warehouse, Item, Description, U/M, Location, Customer, Location On Hand
+        // 6 columns:  Warehouse, Item, Description, U/M, Location, Location On Hand
         val fallbackItems = nonEmptyRows.mapNotNull { cols ->
             val gudang = cols.getOrNull(0).orEmpty().trim()
             val itemCode = cols.getOrNull(1).orEmpty().trim()
@@ -251,14 +261,18 @@ object MasterImportParser {
             if (itemCode.isBlank() || description.isBlank()) return@mapNotNull null
             val um = cols.getOrNull(3).orEmpty().trim().ifBlank { "Pcs" }
             val location = cols.getOrNull(4).orEmpty().trim()
-            val qty = parseQty(cols.getOrNull(5).orEmpty())
+            val hasCustomerCol = cols.size >= 7
+            val rawCustomer = if (hasCustomerCol) cols.getOrNull(5).orEmpty().trim() else ""
+            val customer = AppConfig.normalizeCustomerForItem(gudang, location, rawCustomer)
+            val qty = parseQty(cols.getOrNull(if (hasCustomerCol) 6 else 5).orEmpty())
             MasterItemDraft(
                 itemCode = itemCode,
                 description = description,
                 um = um,
                 location = location,
                 gudang = gudang,
-                qty = qty
+                qty = qty,
+                customer = customer
             )
         }
         return MasterImportResult(
@@ -268,7 +282,7 @@ object MasterImportParser {
             } else emptyList(),
             ignoredColumnCount = 0,
             errorHint = if (fallbackItems.isEmpty()) {
-                "Format kolom tidak dikenali. Gunakan judul kolom: Warehouse, Item, Description, U/M, Location, Location On Hand."
+                "Format kolom tidak dikenali. Gunakan judul kolom: Warehouse, Item, Description, U/M, Location, Customer (khusus DPIL+MFG), Location On Hand."
             } else null
         )
     }
@@ -287,16 +301,18 @@ object MasterImportParser {
             // For Warehouse: avoid accidentally selecting a duplicate numeric "Warehouse [On Hand]" column
             val warehouseCol = findWarehouseColumn(normalized, sampleDataRow)
             val locationCol = findFirstIndex(normalized) { it in LOCATION_HEADERS }
+            val customerCol = findFirstIndex(normalized) { it in CUSTOMER_HEADERS }
             val qtyCol = findQtyColumn(normalized)
             val umCol = findFirstIndex(normalized) { it in UM_HEADERS }
 
-            val matchedIndices = setOfNotNull(warehouseCol, itemCol, descriptionCol, locationCol, qtyCol, umCol)
+            val matchedIndices = setOfNotNull(warehouseCol, itemCol, descriptionCol, locationCol, customerCol, qtyCol, umCol)
             val matchedLabels = buildList {
                 warehouseCol?.let { add(row.getOrNull(it).orEmpty().trim().ifBlank { "Warehouse" }) }
                 add(row.getOrNull(itemCol).orEmpty().trim().ifBlank { "Item" })
                 add(row.getOrNull(descriptionCol).orEmpty().trim().ifBlank { "Description" })
                 umCol?.let { add(row.getOrNull(it).orEmpty().trim().ifBlank { "U/M" }) }
                 locationCol?.let { add(row.getOrNull(it).orEmpty().trim().ifBlank { "Location" }) }
+                customerCol?.let { add(row.getOrNull(it).orEmpty().trim().ifBlank { "Customer" }) }
                 qtyCol?.let { add(row.getOrNull(it).orEmpty().trim().ifBlank { "Location On Hand" }) }
             }
             val nonBlankHeaderCount = row.count { it.isNotBlank() }
@@ -308,6 +324,7 @@ object MasterImportParser {
                 itemCol = itemCol,
                 descriptionCol = descriptionCol,
                 locationCol = locationCol,
+                customerCol = customerCol,
                 qtyCol = qtyCol,
                 umCol = umCol,
                 matchedLabels = matchedLabels,
@@ -599,6 +616,7 @@ object MasterImportParser {
     private val ITEM_HEADERS = setOf("item", "item code", "itemcode", "kode barang", "kode")
     private val DESCRIPTION_HEADERS = setOf("description", "deskripsi", "nama barang", "nama item")
     private val LOCATION_HEADERS = setOf("location", "lokasi", "rak", "loc")
+    private val CUSTOMER_HEADERS = setOf("customer", "nama customer", "customer name", "pelanggan", "cust")
     private val LOCATION_QTY_EXACT_HEADERS = setOf(
         "location on hand", "location qty", "qty", "qty sistem", "jumlah", "stok", "stock"
     )

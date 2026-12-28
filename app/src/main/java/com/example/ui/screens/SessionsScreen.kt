@@ -25,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.FactCheck
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.rounded.Close
@@ -33,10 +34,15 @@ import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.ManageAccounts
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.rounded.Sort
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -46,6 +52,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -60,6 +67,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.OpnameSession
+import com.example.data.SessionSortOption
 import com.example.data.SessionStatus
 import com.example.data.SyncSnapshot
 import com.example.data.UiState
@@ -69,10 +77,13 @@ import com.example.ui.components.DateFormatUtils
 import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.MetricPillCard
 import com.example.ui.components.OfflineBanner
+import com.example.ui.components.SessionArchiveOrDeleteDialog
 import com.example.ui.components.SyncStatusBadge
+import com.example.ui.components.TypedConfirmDialog
 import com.example.ui.theme.LocalSemanticColors
 import com.example.ui.theme.MonoNumericMedium
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SessionsScreen(
     sessionsState: UiState<SyncSnapshot<List<OpnameSession>>>,
@@ -85,11 +96,13 @@ fun SessionsScreen(
     pendingWriteCount: Int,
     isSyncing: Boolean,
     onOpenRoleManagement: () -> Unit,
+    onOpenAuditArchive: () -> Unit = {},
     onSyncClick: () -> Unit,
     onCreateSessionClick: () -> Unit,
     onOpenMasterClick: () -> Unit,
     onSessionClick: (OpnameSession) -> Unit,
     onExportSessionClick: (OpnameSession) -> Unit,
+    onArchiveSessionClick: (OpnameSession) -> Unit = {},
     onDeleteSessionClick: (OpnameSession) -> Unit = {},
     onDeleteAllSessionsClick: () -> Unit = {},
     onRetryClick: () -> Unit = {},
@@ -97,7 +110,14 @@ fun SessionsScreen(
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var statusFilter by remember { mutableStateOf<SessionStatus?>(null) }
-    var pendingDeleteSession by remember { mutableStateOf<OpnameSession?>(null) }
+    var dateFrom by remember { mutableStateOf<String?>(null) }
+    var dateTo by remember { mutableStateOf<String?>(null) }
+    var sortOption by remember { mutableStateOf(SessionSortOption.DATE_DESC) }
+    var showSortMenu by remember { mutableStateOf(false) }
+    var pickingDateFrom by remember { mutableStateOf(false) }
+    var pickingDateTo by remember { mutableStateOf(false) }
+    var pendingActionSession by remember { mutableStateOf<OpnameSession?>(null) }
+    var pendingPermanentDeleteSession by remember { mutableStateOf<OpnameSession?>(null) }
     var showDeleteAllConfirm by remember { mutableStateOf(false) }
 
     val semantic = LocalSemanticColors.current
@@ -133,6 +153,16 @@ fun SessionsScreen(
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (isAdmin) {
+                    IconButton(
+                        onClick = onOpenAuditArchive,
+                        modifier = Modifier.testTag("sessions_audit_archive_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.History,
+                            contentDescription = "Audit Log & Arsip Sesi",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
                     IconButton(
                         onClick = onOpenRoleManagement,
                         modifier = Modifier.testTag("sessions_manage_accounts_button")
@@ -193,21 +223,42 @@ fun SessionsScreen(
             is UiState.Success -> {
                 val allSessions = sessionsState.data.items
                 val pendingIds = sessionsState.data.pendingDocIds
-                val filteredSessions by remember(allSessions, searchQuery, statusFilter) {
+                val filteredSessions by remember(allSessions, searchQuery, statusFilter, dateFrom, dateTo, sortOption) {
                     derivedStateOf {
                         val q = searchQuery.trim().lowercase()
-                        allSessions.filter { s ->
+                        val matching = allSessions.filter { s ->
                             val matchesStatus = statusFilter == null || s.parsedStatus == statusFilter
+                            val matchesFrom = dateFrom == null || s.sessionDate >= dateFrom!!
+                            val matchesTo = dateTo == null || s.sessionDate <= dateTo!!
                             val matchesQuery = q.isEmpty() ||
                                 s.title.lowercase().contains(q) ||
                                 s.picCounter.lowercase().contains(q) ||
                                 s.picChecker.lowercase().contains(q) ||
                                 s.warehouse.lowercase().contains(q) ||
                                 s.sessionDate.contains(q)
-                            matchesStatus && matchesQuery
+                            matchesStatus && matchesFrom && matchesTo && matchesQuery
+                        }
+                        when (sortOption) {
+                            SessionSortOption.DATE_DESC -> matching.sortedWith(
+                                compareByDescending<OpnameSession> { it.sessionDate }
+                                    .thenByDescending { it.createdAt?.seconds ?: 0L }
+                            )
+                            SessionSortOption.DATE_ASC -> matching.sortedWith(
+                                compareBy<OpnameSession> { it.sessionDate }
+                                    .thenBy { it.createdAt?.seconds ?: 0L }
+                            )
+                            SessionSortOption.CREATED_DESC -> matching.sortedByDescending { it.createdAt?.seconds ?: 0L }
+                            SessionSortOption.CREATED_ASC -> matching.sortedBy { it.createdAt?.seconds ?: 0L }
+                            SessionSortOption.TITLE_ASC -> matching.sortedBy { it.title.lowercase() }
+                            SessionSortOption.VARIANCE_DESC -> matching.sortedWith(
+                                compareByDescending<OpnameSession> { it.varianceItems }
+                                    .thenByDescending { it.sessionDate }
+                            )
                         }
                     }
                 }
+                val hasActiveFilter = searchQuery.isNotBlank() || statusFilter != null ||
+                    dateFrom != null || dateTo != null || sortOption != SessionSortOption.DATE_DESC
 
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
@@ -318,7 +369,97 @@ fun SessionsScreen(
                             }
                         }
 
-                        if (isDefaultAdmin) {
+                        // Date range & sort bar
+                        item {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                FilterChip(
+                                    selected = dateFrom != null,
+                                    onClick = { pickingDateFrom = true },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Outlined.CalendarToday,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    },
+                                    label = {
+                                        Text(dateFrom?.let { "Dari: ${DateFormatUtils.isoToDisplay(it)}" } ?: "Dari Tgl")
+                                    },
+                                    modifier = Modifier.testTag("sessions_date_from_chip")
+                                )
+                                FilterChip(
+                                    selected = dateTo != null,
+                                    onClick = { pickingDateTo = true },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Outlined.CalendarToday,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    },
+                                    label = {
+                                        Text(dateTo?.let { "Sampai: ${DateFormatUtils.isoToDisplay(it)}" } ?: "Sampai Tgl")
+                                    },
+                                    modifier = Modifier.testTag("sessions_date_to_chip")
+                                )
+                                Box {
+                                    FilterChip(
+                                        selected = sortOption != SessionSortOption.DATE_DESC,
+                                        onClick = { showSortMenu = true },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Rounded.Sort,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        },
+                                        label = { Text(sortOption.label) },
+                                        modifier = Modifier.testTag("sessions_sort_chip")
+                                    )
+                                    DropdownMenu(
+                                        expanded = showSortMenu,
+                                        onDismissRequest = { showSortMenu = false }
+                                    ) {
+                                        SessionSortOption.entries.forEach { opt ->
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        text = opt.label,
+                                                        fontWeight = if (opt == sortOption) FontWeight.Bold else FontWeight.Normal
+                                                    )
+                                                },
+                                                onClick = {
+                                                    sortOption = opt
+                                                    showSortMenu = false
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                                if (hasActiveFilter) {
+                                    TextButton(
+                                        onClick = {
+                                            searchQuery = ""
+                                            statusFilter = null
+                                            dateFrom = null
+                                            dateTo = null
+                                            sortOption = SessionSortOption.DATE_DESC
+                                        },
+                                        modifier = Modifier.testTag("sessions_reset_filters_button")
+                                    ) {
+                                        Text("Reset")
+                                    }
+                                }
+                            }
+                        }
+
+                        if (isAdmin) {
                             item {
                                 OutlinedButton(
                                     onClick = { showDeleteAllConfirm = true },
@@ -385,7 +526,7 @@ fun SessionsScreen(
                                 isPendingSync = pendingIds.contains(session.id),
                                 onClick = { onSessionClick(session) },
                                 onExportClick = { onExportSessionClick(session) },
-                                onDeleteClick = { pendingDeleteSession = session }
+                                onDeleteClick = { pendingActionSession = session }
                             )
                         }
                     }
@@ -394,68 +535,91 @@ fun SessionsScreen(
         }
     }
 
-    if (isDefaultAdmin) {
-        pendingDeleteSession?.let { target ->
-            AlertDialog(
-                onDismissRequest = { pendingDeleteSession = null },
-                title = { Text("Hapus Sesi Opname?") },
-                text = {
-                    Text(
-                        "Sesi \"${target.title}\" beserta seluruh ${target.totalItems} item perhitungannya akan dihapus permanen.\n\nAkun pengguna (Admin/PIC), Master Data Barang, dan fitur aplikasi tetap aman & tidak terhapus."
-                    )
-                },
-                confirmButton = {
-                    Button(
-                        onClick = {
-                            pendingDeleteSession = null
-                            onDeleteSessionClick(target)
-                        },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.error,
-                            contentColor = MaterialTheme.colorScheme.onError
-                        ),
-                        modifier = Modifier.testTag("confirm_delete_session_button")
-                    ) {
-                        Text("Hapus Sesi")
+    if (pickingDateFrom) {
+        val state = rememberDatePickerState()
+        DatePickerDialog(
+            onDismissRequest = { pickingDateFrom = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    state.selectedDateMillis?.let { dateFrom = DateFormatUtils.formatMillisToIso(it) }
+                    pickingDateFrom = false
+                }) { Text("Pilih") }
+            },
+            dismissButton = {
+                Row {
+                    if (dateFrom != null) {
+                        TextButton(onClick = { dateFrom = null; pickingDateFrom = false }) { Text("Hapus") }
                     }
-                },
-                dismissButton = {
-                    TextButton(onClick = { pendingDeleteSession = null }) {
-                        Text("Batal")
+                    TextButton(onClick = { pickingDateFrom = false }) { Text("Batal") }
+                }
+            }
+        ) { DatePicker(state = state) }
+    }
+
+    if (pickingDateTo) {
+        val state = rememberDatePickerState()
+        DatePickerDialog(
+            onDismissRequest = { pickingDateTo = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    state.selectedDateMillis?.let { dateTo = DateFormatUtils.formatMillisToIso(it) }
+                    pickingDateTo = false
+                }) { Text("Pilih") }
+            },
+            dismissButton = {
+                Row {
+                    if (dateTo != null) {
+                        TextButton(onClick = { dateTo = null; pickingDateTo = false }) { Text("Hapus") }
                     }
+                    TextButton(onClick = { pickingDateTo = false }) { Text("Batal") }
+                }
+            }
+        ) { DatePicker(state = state) }
+    }
+
+    if (isAdmin) {
+        pendingActionSession?.let { target ->
+            SessionArchiveOrDeleteDialog(
+                session = target,
+                onDismiss = { pendingActionSession = null },
+                onArchive = {
+                    pendingActionSession = null
+                    onArchiveSessionClick(target)
+                },
+                onDeletePermanently = {
+                    pendingActionSession = null
+                    pendingPermanentDeleteSession = target
+                }
+            )
+        }
+
+        pendingPermanentDeleteSession?.let { target ->
+            TypedConfirmDialog(
+                title = "Hapus Permanen Sesi?",
+                message = "Sesi \"${target.title}\" beserta seluruh ${target.totalItems} item unik di dalamnya akan dihapus permanen tanpa masuk arsip.\n\nAkun pengguna (Admin/PIC) dan Master Data tetap aman.",
+                confirmKeyword = "HAPUS",
+                confirmLabel = "Hapus Permanen",
+                tagPrefix = "confirm_delete_session",
+                onDismiss = { pendingPermanentDeleteSession = null },
+                onConfirm = {
+                    pendingPermanentDeleteSession = null
+                    onDeleteSessionClick(target)
                 }
             )
         }
 
         if (showDeleteAllConfirm) {
             val sessionCount = (sessionsState as? UiState.Success)?.data?.items?.size ?: 0
-            AlertDialog(
-                onDismissRequest = { showDeleteAllConfirm = false },
-                title = { Text("Hapus Semua Sesi Opname?") },
-                text = {
-                    Text(
-                        "Seluruh $sessionCount sesi stok opname beserta semua data hitungan aktual di dalamnya akan dihapus permanen (khusus Admin Default).\n\nAkun pengguna (Admin/PIC) dan Master Data Barang tetap aman & tidak terhapus."
-                    )
-                },
-                confirmButton = {
-                    Button(
-                        onClick = {
-                            showDeleteAllConfirm = false
-                            onDeleteAllSessionsClick()
-                        },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.error,
-                            contentColor = MaterialTheme.colorScheme.onError
-                        ),
-                        modifier = Modifier.testTag("confirm_delete_all_sessions_button")
-                    ) {
-                        Text("Hapus Semua")
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = { showDeleteAllConfirm = false }) {
-                        Text("Batal")
-                    }
+            TypedConfirmDialog(
+                title = "Hapus Semua Sesi Opname?",
+                message = "Seluruh $sessionCount sesi stok opname beserta semua data hitungan aktual di dalamnya akan dihapus permanen (Admin Utama & Co-Admin).\n\nAkun pengguna (Admin/PIC) dan Master Data Barang tetap aman.",
+                confirmKeyword = "HAPUS",
+                confirmLabel = "Hapus Semua",
+                tagPrefix = "confirm_delete_all_sessions",
+                onDismiss = { showDeleteAllConfirm = false },
+                onConfirm = {
+                    showDeleteAllConfirm = false
+                    onDeleteAllSessionsClick()
                 }
             )
         }
@@ -582,14 +746,14 @@ private fun SessionCard(
                                 tint = MaterialTheme.colorScheme.primary
                             )
                         }
-                        if (isDefaultAdmin) {
+                        if (isAdmin) {
                             IconButton(
                                 onClick = onDeleteClick,
                                 modifier = Modifier.testTag("session_delete_button_${session.id}")
                             ) {
                                 Icon(
                                     imageVector = Icons.Outlined.DeleteOutline,
-                                    contentDescription = "Hapus sesi opname",
+                                    contentDescription = "Arsipkan atau hapus sesi opname",
                                     tint = MaterialTheme.colorScheme.error
                                 )
                             }

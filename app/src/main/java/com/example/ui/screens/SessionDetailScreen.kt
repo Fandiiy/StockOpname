@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlaylistAdd
+import androidx.compose.material.icons.rounded.Print
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Search
@@ -96,7 +97,9 @@ import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.GudangLocationFilterPanel
 import com.example.ui.components.MasterItemFormDialog
 import com.example.ui.components.OfflineBanner
+import com.example.ui.components.SessionArchiveOrDeleteDialog
 import com.example.ui.components.SessionFormDialog
+import com.example.ui.components.TypedConfirmDialog
 import com.example.ui.components.UnlistedItemDialog
 import com.example.ui.theme.LocalSemanticColors
 import com.example.ui.theme.MonoStyle
@@ -123,13 +126,15 @@ fun SessionDetailScreen(
     onSyncClick: () -> Unit,
     onBack: () -> Unit,
     onExportExcel: () -> Unit,
+    onPrintBeritaAcara: () -> Unit = {},
     onUpdateSession: (SessionDraft) -> Unit,
     onToggleStatus: () -> Unit,
     onFinishSession: () -> Unit = {},
+    onArchiveSession: () -> Unit = {},
     onDeleteSession: () -> Unit,
-    onRecordMasterItem: (MasterItem, Double, String, Boolean) -> Unit,
+    onRecordMasterItem: (MasterItem, Double, String, Boolean, String) -> Unit,
     onAddUnlistedItem: (UnlistedItemDraft) -> Unit = {},
-    onAdjustEntry: (OpnameEntry, Double, String) -> Unit,
+    onAdjustEntry: (OpnameEntry, Double, String, String) -> Unit,
     onDeleteEntry: (OpnameEntry) -> Unit,
     onSaveNewMasterItem: (MasterItemDraft, onSaved: (MasterItem) -> Unit) -> Unit,
     findMasterByCode: (String) -> MasterItem?,
@@ -145,6 +150,7 @@ fun SessionDetailScreen(
     val readOnlyNotCreator = !isCreator
     val canEdit = isDraft && isCreator
     val canFinishSession = isDraft && (isCreator || isAdmin)
+    val canReopen = !isDraft && isAdmin
     val canManageSession = isAdmin && isCreator
 
     var searchQuery by remember { mutableStateOf("") }
@@ -154,7 +160,9 @@ fun SessionDetailScreen(
     var showMenu by remember { mutableStateOf(false) }
     var showEditSessionDialog by remember { mutableStateOf(false) }
     var showFinishConfirm by remember { mutableStateOf(false) }
-    var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showReopenConfirm by remember { mutableStateOf(false) }
+    var showArchiveOrDeleteDialog by remember { mutableStateOf(false) }
+    var showPermanentDeleteConfirm by remember { mutableStateOf(false) }
     var showMasterPicker by remember { mutableStateOf(false) }
     var showScanner by remember { mutableStateOf(false) }
     var showScannerForUnlisted by remember { mutableStateOf(false) }
@@ -247,7 +255,8 @@ fun SessionDetailScreen(
                         item.itemCode,
                         item.description,
                         item.location,
-                        item.gudang
+                        item.gudang,
+                        item.customer
                     )
             }
         }
@@ -281,7 +290,8 @@ fun SessionDetailScreen(
                     entry.itemCode,
                     entry.description,
                     entry.location,
-                    entry.gudang
+                    entry.gudang,
+                    entry.customer
                 )
                 val netVariance = itemSummariesByMaster[entry.masterItemId.ifBlank { entry.id }]?.netVariance
                     ?: entry.variance
@@ -348,7 +358,7 @@ fun SessionDetailScreen(
                     quickIncrementMode -> {
                         val matched = matches.first()
                         val prevCount = entriesByMaster[matched.id]?.size ?: 0
-                        onRecordMasterItem(matched, 1.0, "", true)
+                        onRecordMasterItem(matched, 1.0, "", true, matched.customer)
                         lastScanFeedback = "Baris baru #${prevCount + 1}: ${matched.description} (1 ${matched.um})"
                     }
                     else -> {
@@ -453,7 +463,7 @@ fun SessionDetailScreen(
                             )
                         }
                     }
-                    if (canEdit || canFinishSession || (canManageSession && !isDraft) || isDefaultAdmin) {
+                    if (canEdit || canFinishSession || canReopen || isAdmin) {
                         Box {
                             IconButton(
                                 onClick = { showMenu = true },
@@ -465,6 +475,16 @@ fun SessionDetailScreen(
                                 expanded = showMenu,
                                 onDismissRequest = { showMenu = false }
                             ) {
+                                if (isAdmin) {
+                                    DropdownMenuItem(
+                                        text = { Text("Berita Acara / PDF") },
+                                        leadingIcon = { Icon(Icons.Rounded.Print, contentDescription = null) },
+                                        onClick = {
+                                            showMenu = false
+                                            onPrintBeritaAcara()
+                                        }
+                                    )
+                                }
                                 if (canEdit) {
                                     DropdownMenuItem(
                                         text = { Text("Edit Info & PIC") },
@@ -491,7 +511,7 @@ fun SessionDetailScreen(
                                         }
                                     )
                                 }
-                                if (canManageSession && !isDraft) {
+                                if (canReopen) {
                                     DropdownMenuItem(
                                         text = { Text("Buka Kembali (Draft)") },
                                         leadingIcon = {
@@ -502,14 +522,14 @@ fun SessionDetailScreen(
                                         },
                                         onClick = {
                                             showMenu = false
-                                            onToggleStatus()
+                                            showReopenConfirm = true
                                         }
                                     )
                                 }
-                                if (isDefaultAdmin) {
+                                if (isAdmin) {
                                     DropdownMenuItem(
                                         text = {
-                                            Text("Hapus Sesi", color = MaterialTheme.colorScheme.error)
+                                            Text("Arsip / Hapus Sesi", color = MaterialTheme.colorScheme.error)
                                         },
                                         leadingIcon = {
                                             Icon(
@@ -520,7 +540,7 @@ fun SessionDetailScreen(
                                         },
                                         onClick = {
                                             showMenu = false
-                                            showDeleteConfirm = true
+                                            showArchiveOrDeleteDialog = true
                                         }
                                     )
                                 }
@@ -757,10 +777,13 @@ fun SessionDetailScreen(
                             ) {
                                 Text(
                                     text = if (isAdmin) {
-                                        if (canFinishSession) {
-                                            "Dibuat oleh ${session.creatorLabel} — input/edit hanya oleh pembuat. Admin dapat menyelesaikan sesi & mengunduh Excel."
-                                        } else {
-                                            "Dibuat oleh ${session.creatorLabel} — hanya pembuat yang dapat input/edit. Admin hanya dapat melihat & download Excel."
+                                        when {
+                                            canFinishSession ->
+                                                "Dibuat oleh ${session.creatorLabel} — input/edit hanya oleh pembuat. Admin dapat menyelesaikan sesi, cetak PDF & unduh Excel."
+                                            canReopen ->
+                                                "Sesi selesai milik ${session.creatorLabel}. Admin Utama / Co-Admin dapat membuka kembali ke Draft, cetak PDF & unduh Excel."
+                                            else ->
+                                                "Dibuat oleh ${session.creatorLabel} — hanya pembuat yang dapat input/edit. Admin dapat melihat & download Excel."
                                         }
                                     } else {
                                         "Dibuat oleh ${session.creatorLabel} — hanya pembuat sesi yang dapat input atau edit."
@@ -788,6 +811,32 @@ fun SessionDetailScreen(
                                                 Spacer(modifier = Modifier.width(4.dp))
                                                 Text("Selesaikan")
                                             }
+                                        }
+                                        if (canReopen) {
+                                            TextButton(
+                                                onClick = { showReopenConfirm = true },
+                                                modifier = Modifier.testTag("detail_readonly_reopen_button")
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.LockOpen,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text("Buka Kembali")
+                                            }
+                                        }
+                                        TextButton(
+                                            onClick = onPrintBeritaAcara,
+                                            modifier = Modifier.testTag("detail_readonly_print_button")
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.Print,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("PDF")
                                         }
                                         TextButton(
                                             onClick = onExportExcel,
@@ -822,7 +871,7 @@ fun SessionDetailScreen(
                             ) {
                                 Text(
                                     text = when {
-                                        canManageSession -> "Sesi selesai & terkunci. Ekspor Excel siap."
+                                        canReopen -> "Sesi selesai & terkunci. Ekspor Excel & PDF siap."
                                         isCreator -> "Sesi selesai & terkunci. Tidak dapat diubah lagi."
                                         else -> "Sesi selesai & terkunci oleh pembuat sesi."
                                     },
@@ -830,8 +879,8 @@ fun SessionDetailScreen(
                                     color = semantic.success,
                                     modifier = Modifier.weight(1f)
                                 )
-                                if (canManageSession) {
-                                    TextButton(onClick = onToggleStatus) {
+                                if (canReopen) {
+                                    TextButton(onClick = { showReopenConfirm = true }) {
                                         Text("Buka Kembali")
                                     }
                                 }
@@ -1139,11 +1188,11 @@ fun SessionDetailScreen(
                                     isPendingSync = pendingEntryIds.contains(entry.id),
                                     onDecrement = {
                                         val next = QtyUtils.clampQty(entry.actualQty - 1.0)
-                                        onAdjustEntry(entry, next, entry.note)
+                                        onAdjustEntry(entry, next, entry.note, entry.customer)
                                     },
                                     onIncrement = {
                                         val next = QtyUtils.clampQty(entry.actualQty + 1.0)
-                                        onAdjustEntry(entry, next, entry.note)
+                                        onAdjustEntry(entry, next, entry.note, entry.customer)
                                     },
                                     onEditDetail = { editingEntry = entry },
                                     onDelete = { deletingEntry = entry }
@@ -1318,31 +1367,59 @@ fun SessionDetailScreen(
         }
     }
 
-    // Confirm delete session (Default Admin only — removes session & entries only, keeps accounts & master data)
-    if (showDeleteConfirm && isDefaultAdmin) {
+    // Confirm reopen completed session (Admin Utama / Co-Admin for ANY session)
+    if (showReopenConfirm && canReopen) {
         AlertDialog(
-            onDismissRequest = { showDeleteConfirm = false },
-            title = { Text("Hapus Sesi Opname?") },
+            onDismissRequest = { showReopenConfirm = false },
+            title = { Text("Buka Kembali Sesi?") },
             text = {
                 Text(
-                    "Sesi \"${session.title}\" beserta ${currentEntries.size} data stok aktual di dalamnya akan dihapus permanen.\n\nAkun pengguna (Admin/PIC), Master Data Barang, dan fitur aplikasi tetap aman & tidak terhapus."
+                    "Sesi \"${session.title}\" (dibuat oleh ${session.creatorLabel}) akan diubah statusnya dari SELESAI menjadi DRAFT agar dapat diedit kembali.\n\nAktivitas ini akan dicatat di Audit Log."
                 )
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        showDeleteConfirm = false
-                        onDeleteSession()
+                        showReopenConfirm = false
+                        onToggleStatus()
                     },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error,
-                        contentColor = MaterialTheme.colorScheme.onError
-                    ),
-                    modifier = Modifier.testTag("confirm_delete_session_detail_button")
-                ) { Text("Hapus Sesi") }
+                    modifier = Modifier.testTag("confirm_reopen_session_button")
+                ) { Text("Buka Kembali") }
             },
             dismissButton = {
-                TextButton(onClick = { showDeleteConfirm = false }) { Text("Batal") }
+                TextButton(onClick = { showReopenConfirm = false }) { Text("Batal") }
+            }
+        )
+    }
+
+    // Archive or permanent delete session (Admin Utama & Co-Admin)
+    if (showArchiveOrDeleteDialog && isAdmin) {
+        SessionArchiveOrDeleteDialog(
+            session = session,
+            entryCount = currentEntries.size,
+            onDismiss = { showArchiveOrDeleteDialog = false },
+            onArchive = {
+                showArchiveOrDeleteDialog = false
+                onArchiveSession()
+            },
+            onDeletePermanently = {
+                showArchiveOrDeleteDialog = false
+                showPermanentDeleteConfirm = true
+            }
+        )
+    }
+
+    if (showPermanentDeleteConfirm && isAdmin) {
+        TypedConfirmDialog(
+            title = "Hapus Permanen Sesi?",
+            message = "Sesi \"${session.title}\" beserta ${currentEntries.size} baris data stok aktual akan dihapus permanen tanpa masuk arsip.\n\nAkun pengguna (Admin/PIC) dan Master Data tetap aman.",
+            confirmKeyword = "HAPUS",
+            confirmLabel = "Hapus Permanen",
+            tagPrefix = "confirm_delete_session_detail",
+            onDismiss = { showPermanentDeleteConfirm = false },
+            onConfirm = {
+                showPermanentDeleteConfirm = false
+                onDeleteSession()
             }
         )
     }
@@ -1363,15 +1440,16 @@ fun SessionDetailScreen(
                 systemQty = master.qty,
                 initialActual = 0.0,
                 initialNote = "",
+                initialCustomer = master.customer,
                 showSystemQty = isAdmin,
                 currentStockQty = latestEntry?.actualQty,
                 previousLineCount = previousLines.size,
                 totalInputtedQty = QtyUtils.roundQty(previousLines.sumOf { it.actualQty }),
                 isNewLine = true,
                 onDismiss = { pendingMasterCount = null },
-                onConfirm = { qty, note ->
+                onConfirm = { qty, note, customer ->
                     pendingMasterCount = null
-                    onRecordMasterItem(master, qty, note, false)
+                    onRecordMasterItem(master, qty, note, false, customer)
                 }
             )
         }
@@ -1389,6 +1467,7 @@ fun SessionDetailScreen(
                 systemQty = entry.systemQty,
                 initialActual = entry.actualQty,
                 initialNote = entry.note,
+                initialCustomer = entry.customer,
                 showSystemQty = isAdmin,
                 currentStockQty = entry.actualQty,
                 previousLineCount = sameItemLines.size,
@@ -1396,9 +1475,9 @@ fun SessionDetailScreen(
                 isNewLine = false,
                 isUnlisted = entry.unlisted,
                 onDismiss = { editingEntry = null },
-                onConfirm = { qty, note ->
+                onConfirm = { qty, note, customer ->
                     editingEntry = null
-                    onAdjustEntry(entry, qty, note)
+                    onAdjustEntry(entry, qty, note, customer)
                 }
             )
         }

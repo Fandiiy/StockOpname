@@ -71,8 +71,10 @@ import {
   clampQty,
   esc,
   formatQty,
+  isDpilMfg,
   masterItemKey,
   matchesWildcardQuery,
+  normalizeCustomerForItem,
   parseInputQty,
   summarizeByItem,
   todayIsoDate
@@ -732,6 +734,7 @@ function openCountInputModal({
   systemQty,
   initialActual = "",
   initialNote = "",
+  initialCustomer = "",
   currentStockQty = 0,
   previousLineCount = 0,
   totalInputtedQty = 0,
@@ -740,6 +743,7 @@ function openCountInputModal({
   confirmLabel = "Simpan Baris",
   onConfirm
 }) {
+  const showCustomerField = isDpilMfg(gudang, location);
   const metaParts = [gudang ? `Gdg: ${gudang}` : "", location ? `Loc: ${location}` : "", `U/M: ${um || "Pcs"}`].filter(Boolean);
   openModal({
     title: title || (isNewLine ? "Input Hitungan Fisik (Baris Baru)" : "Edit Baris Hitungan"),
@@ -774,6 +778,16 @@ function openCountInputModal({
         <button type="button" class="chip-btn" data-chip-add="5">+5</button>
         <button type="button" class="chip-btn" data-chip-add="10">+10</button>
       </div>
+      ${
+        showCustomerField
+          ? `
+            <div class="field">
+              <label>Nama Customer (Khusus DPIL + MFG)</label>
+              <input class="input" id="ci-customer" maxlength="120" value="${esc(initialCustomer)}" placeholder="Contoh: PT Contoh Customer" />
+            </div>
+          `
+          : ""
+      }
       <div class="field">
         <label>Catatan (Opsional)</label>
         <input class="input" id="ci-note" maxlength="240" value="${esc(initialNote)}" placeholder="Contoh: Dus sobek, rak atas, hasil timbang…" />
@@ -815,7 +829,10 @@ function openCountInputModal({
     const saveBtn = document.getElementById("ci-save");
     saveBtn.disabled = true;
     try {
-      await onConfirm(qtyVal, document.getElementById("ci-note").value);
+      const custVal = showCustomerField
+        ? normalizeCustomerForItem(gudang, location, document.getElementById("ci-customer")?.value || "")
+        : "";
+      await onConfirm(qtyVal, document.getElementById("ci-note").value, custVal);
       closeModal();
     } catch (err) {
       toast(err.message || "Gagal menyimpan hitungan.", "error");
@@ -848,14 +865,15 @@ function openCountInputForMaster(masterItem) {
     systemQty: masterItem.qty,
     initialActual: "",
     initialNote: "",
+    initialCustomer: normalizeCustomerForItem(masterItem.gudang, masterItem.location, masterItem.customer),
     currentStockQty: stats.latestQty,
     previousLineCount: stats.lineCount,
     totalInputtedQty: stats.totalQty,
     isNewLine: true,
     isUnlisted: false,
     confirmLabel: "Simpan Baris Baru",
-    onConfirm: async (qtyVal, note) => {
-      await addMasterEntry(state.workspaceId, session.id, masterItem, qtyVal, note, state.activeEntries);
+    onConfirm: async (qtyVal, note, customer) => {
+      await addMasterEntry(state.workspaceId, session.id, masterItem, qtyVal, note, state.activeEntries, customer);
       toast(`Ditambahkan: ${masterItem.itemCode} = ${formatQty(qtyVal)} ${masterItem.um || "Pcs"}.`, "success");
     }
   });
@@ -913,7 +931,7 @@ function openMasterPickerModal() {
     const matches = state.masterItems.filter((m) => {
       if (pickGudang && String(m.gudang || "").trim().toLowerCase() !== pickGudang.toLowerCase()) return false;
       if (pickLoc && String(m.location || "").trim().toLowerCase() !== pickLoc.toLowerCase()) return false;
-      return matchesWildcardQuery(pickSearch, m.itemCode, m.description, m.gudang, m.location);
+      return matchesWildcardQuery(pickSearch, m.itemCode, m.description, m.gudang, m.location, m.customer);
     });
     if (matches.length === 0) {
       listEl.innerHTML = `<div class="empty-state" style="padding:24px;"><strong>Tidak ditemukan</strong><span>Coba ubah kata kunci atau catat sebagai Barang Temuan.</span></div>`;
@@ -923,12 +941,14 @@ function openMasterPickerModal() {
       .slice(0, 80)
       .map((m) => {
         const sum = summariesByKey.get(m.id);
+        const cust = normalizeCustomerForItem(m.gudang, m.location, m.customer);
         return `
           <button type="button" class="picker-item ${sum ? "counted" : ""}" data-pk-id="${esc(m.id)}">
             <div>
               <div class="mono" style="font-weight:700;color:var(--primary);">${esc(m.itemCode)}</div>
               <div style="font-weight:600;font-size:13px;">${esc(m.description)}</div>
               <div class="helper-text">${esc([m.gudang || "-", m.location || "-"].join(" • "))}</div>
+              ${cust ? `<div class="helper-text" style="color:var(--primary);font-weight:600;">Customer: ${esc(cust)}</div>` : ""}
             </div>
             <div style="text-align:right;white-space:nowrap;">
               <div style="font-size:12px;">Sistem: <strong class="mono">${formatQty(m.qty)} ${esc(m.um || "Pcs")}</strong></div>
@@ -1012,6 +1032,10 @@ function openUnlistedItemModal(prefillCode = "") {
           <input class="input" id="ul-loc" maxlength="60" value="${esc(prefillLoc)}" />
         </div>
       </div>
+      <div class="field" id="ul-customer-wrap" style="display:${isDpilMfg(prefillGudang, prefillLoc) ? "" : "none"};">
+        <label>Nama Customer (Khusus DPIL + MFG)</label>
+        <input class="input" id="ul-customer" maxlength="120" placeholder="Contoh: PT Contoh Customer" />
+      </div>
       <div class="field-row">
         <div class="field">
           <label>Qty Aktual (boleh desimal) *</label>
@@ -1030,6 +1054,16 @@ function openUnlistedItemModal(prefillCode = "") {
   });
 
   document.getElementById("ul-desc")?.focus();
+  const ulGudangEl = document.getElementById("ul-gudang");
+  const ulLocEl = document.getElementById("ul-loc");
+  const ulCustWrap = document.getElementById("ul-customer-wrap");
+  const syncUlCustomerVisibility = () => {
+    if (!ulCustWrap) return;
+    ulCustWrap.style.display = isDpilMfg(ulGudangEl?.value, ulLocEl?.value) ? "" : "none";
+  };
+  ulGudangEl?.addEventListener("input", syncUlCustomerVisibility);
+  ulLocEl?.addEventListener("input", syncUlCustomerVisibility);
+
   modalRoot.querySelectorAll("[data-ul-um]").forEach((btn) => {
     btn.addEventListener("click", () => {
       document.getElementById("ul-um").value = btn.dataset.ulUm;
@@ -1042,6 +1076,8 @@ function openUnlistedItemModal(prefillCode = "") {
       toast("Qty Aktual tidak valid.", "error");
       return;
     }
+    const gudangVal = document.getElementById("ul-gudang").value;
+    const locVal = document.getElementById("ul-loc").value;
     const btn = document.getElementById("ul-save");
     btn.disabled = true;
     try {
@@ -1052,8 +1088,9 @@ function openUnlistedItemModal(prefillCode = "") {
           itemCode: document.getElementById("ul-code").value,
           description: document.getElementById("ul-desc").value,
           um: document.getElementById("ul-um").value,
-          gudang: document.getElementById("ul-gudang").value,
-          location: document.getElementById("ul-loc").value,
+          gudang: gudangVal,
+          location: locVal,
+          customer: normalizeCustomerForItem(gudangVal, locVal, document.getElementById("ul-customer")?.value || ""),
           actualQty: qtyVal,
           note: document.getElementById("ul-note").value
         },
@@ -1094,17 +1131,19 @@ function openDisambiguationModal(code, matches, onSelect) {
       <div class="hint-box">Ditemukan <strong>${matches.length}</strong> barang dengan Item Code yang sama di gudang/lokasi berbeda. Pilih lokasi fisik yang sedang dihitung:</div>
       <div class="picker-list">
         ${matches
-          .map(
-            (m) => `
+          .map((m) => {
+            const cust = normalizeCustomerForItem(m.gudang, m.location, m.customer);
+            return `
             <button type="button" class="picker-item" data-dis-id="${esc(m.id)}">
               <div>
                 <div style="font-weight:700;">${esc(m.gudang || "(Tanpa Gudang)")} • ${esc(m.location || "(Tanpa Lokasi)")}</div>
                 <div class="helper-text">${esc(m.description)}</div>
+                ${cust ? `<div class="helper-text" style="color:var(--primary);font-weight:600;">Customer: ${esc(cust)}</div>` : ""}
               </div>
               <div class="mono" style="font-weight:700;">${formatQty(m.qty)} ${esc(m.um || "Pcs")}</div>
             </button>
-          `
-          )
+          `;
+          })
           .join("")}
       </div>
     `,
@@ -1391,6 +1430,10 @@ function openMasterFormModal(existing = null, prefillCode = "") {
           <input class="input" id="m-loc" maxlength="60" value="${esc(existing?.location || "")}" />
         </div>
       </div>
+      <div class="field" id="m-customer-wrap" style="display:${isDpilMfg(existing?.gudang, existing?.location) ? "" : "none"};">
+        <label>Nama Customer (Khusus DPIL + MFG)</label>
+        <input class="input" id="m-customer" maxlength="120" value="${esc(existing?.customer || "")}" placeholder="Contoh: PT Contoh Customer" />
+      </div>
       <div class="field">
         <label>Qty Sistem (boleh desimal, titik atau koma)</label>
         <input class="input mono" id="m-qty" inputmode="decimal" value="${existing ? esc(formatQty(existing.qty)) : "0"}" />
@@ -1402,6 +1445,16 @@ function openMasterFormModal(existing = null, prefillCode = "") {
     `
   });
 
+  const mGudangEl = document.getElementById("m-gudang");
+  const mLocEl = document.getElementById("m-loc");
+  const mCustWrap = document.getElementById("m-customer-wrap");
+  const syncMasterCustomerVisibility = () => {
+    if (!mCustWrap) return;
+    mCustWrap.style.display = isDpilMfg(mGudangEl?.value, mLocEl?.value) ? "" : "none";
+  };
+  mGudangEl?.addEventListener("input", syncMasterCustomerVisibility);
+  mLocEl?.addEventListener("input", syncMasterCustomerVisibility);
+
   document.getElementById("m-save")?.addEventListener("click", async () => {
     const qtyVal = parseInputQty(document.getElementById("m-qty").value);
     if (qtyVal === null) {
@@ -1411,6 +1464,7 @@ function openMasterFormModal(existing = null, prefillCode = "") {
     const itemCode = document.getElementById("m-code").value.trim();
     const gudang = document.getElementById("m-gudang").value.trim();
     const location = document.getElementById("m-loc").value.trim();
+    const customer = normalizeCustomerForItem(gudang, location, document.getElementById("m-customer")?.value || "");
     const key = masterItemKey(itemCode, gudang, location);
     const duplicate = state.masterItems.find(
       (m) => m.id !== existing?.id && masterItemKey(m.itemCode, m.gudang, m.location) === key
@@ -1431,6 +1485,7 @@ function openMasterFormModal(existing = null, prefillCode = "") {
           um: document.getElementById("m-um").value,
           gudang,
           location,
+          customer,
           qty: qtyVal
         },
         existing?.id || null
@@ -1458,7 +1513,7 @@ function openImportMasterModal() {
     bodyHtml: `
       <div class="hint-box">
         Format yang didukung: <strong>.xlsx, .xls, .csv, .tsv</strong>. Kolom otomatis dikenali:
-        <code>Warehouse</code>, <code>Item</code>, <code>Description</code>, <code>U/M</code>, <code>Location</code>, <code>Location On Hand</code>.
+        <code>Warehouse</code>, <code>Item</code>, <code>Description</code>, <code>U/M</code>, <code>Location</code>, <code>Customer</code> (khusus DPIL + MFG), <code>Location On Hand</code>.
         Angka desimal (titik maupun koma) ikut tersimpan.
       </div>
       <label class="dropzone" for="import-file-input">
@@ -1732,11 +1787,12 @@ document.addEventListener("click", async (e) => {
           systemQty: entry.unlisted ? 0 : entry.systemQty,
           initialActual: formatQty(entry.actualQty),
           initialNote: entry.note || "",
+          initialCustomer: normalizeCustomerForItem(entry.gudang, entry.location, entry.customer),
           isNewLine: false,
           isUnlisted: Boolean(entry.unlisted),
           confirmLabel: "Simpan Perubahan",
-          onConfirm: async (qtyVal, note) => {
-            await updateOpnameEntry(state.workspaceId, session.id, entry, qtyVal, note, state.activeEntries);
+          onConfirm: async (qtyVal, note, customer) => {
+            await updateOpnameEntry(state.workspaceId, session.id, entry, qtyVal, note, state.activeEntries, customer);
             toast(`Baris ${entry.itemCode} diperbarui (${formatQty(qtyVal)}).`, "success");
           }
         });

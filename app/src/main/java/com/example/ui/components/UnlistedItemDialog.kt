@@ -36,6 +36,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.data.AppConfig
 import com.example.data.QtyUtils
 import com.example.data.UnlistedItemDraft
 import com.example.ui.theme.LocalSemanticColors
@@ -61,9 +62,11 @@ fun UnlistedItemDialog(
     var um by remember { mutableStateOf("Pcs") }
     var gudang by remember(prefilledGudang) { mutableStateOf(prefilledGudang) }
     var location by remember(prefilledLocation) { mutableStateOf(prefilledLocation) }
+    var customer by remember { mutableStateOf("") }
     var qtyText by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    val isDpilMfg = AppConfig.isDpilMfg(gudang, location)
 
     val quickUnits = remember { listOf("Pcs", "Dus", "Box", "Pack", "RL", "Kg", "Liter", "Meter") }
     val currentQty = QtyUtils.parseInputQty(qtyText) ?: 0.0
@@ -192,6 +195,20 @@ fun UnlistedItemDialog(
                     )
                 }
 
+                if (isDpilMfg) {
+                    OutlinedTextField(
+                        value = customer,
+                        onValueChange = { customer = it.take(120) },
+                        label = { Text("Nama Customer (Khusus DPIL + MFG)") },
+                        placeholder = { Text("Contoh: PT Contoh Customer") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("unlisted_customer_input")
+                    )
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -284,7 +301,8 @@ fun UnlistedItemDialog(
                                 location = location.trim(),
                                 gudang = gudang.trim(),
                                 actualQty = parsedQty,
-                                note = note.trim()
+                                note = note.trim(),
+                                customer = AppConfig.normalizeCustomerForItem(gudang, location, customer)
                             )
                         )
                     }

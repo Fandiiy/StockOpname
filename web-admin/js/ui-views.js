@@ -15,6 +15,7 @@ import {
   isZeroQty,
   lineIndexMap,
   matchesWildcardQuery,
+  normalizeCustomerForItem,
   summarizeByItem,
   toMillis
 } from "./utils.js";
@@ -436,7 +437,7 @@ function renderSessionDetailCard(state, session, summaries, matchedCount, varian
     if (countedMasterIds.has(m.id)) return false;
     if (state.entryGudang && String(m.gudang || "").trim().toLowerCase() !== state.entryGudang.toLowerCase()) return false;
     if (state.entryLocation && String(m.location || "").trim().toLowerCase() !== state.entryLocation.toLowerCase()) return false;
-    return matchesWildcardQuery(state.entrySearch, m.itemCode, m.description, m.gudang, m.location);
+    return matchesWildcardQuery(state.entrySearch, m.itemCode, m.description, m.gudang, m.location, m.customer);
   });
 
   const lineIdx = lineIndexMap(state.activeEntries);
@@ -445,7 +446,7 @@ function renderSessionDetailCard(state, session, summaries, matchedCount, varian
   const filteredEntries = state.activeEntries.filter((e) => {
     if (state.entryGudang && String(e.gudang || "").trim().toLowerCase() !== state.entryGudang.toLowerCase()) return false;
     if (state.entryLocation && String(e.location || "").trim().toLowerCase() !== state.entryLocation.toLowerCase()) return false;
-    if (!matchesWildcardQuery(state.entrySearch, e.itemCode, e.description, e.gudang, e.location, e.note)) return false;
+    if (!matchesWildcardQuery(state.entrySearch, e.itemCode, e.description, e.gudang, e.location, e.customer, e.note)) return false;
     const sum = summaryByKey.get((e.masterItemId || "").trim() || e.id);
     const netVar = sum ? sum.netVariance : e.variance;
     if (state.entryStatusFilter === "TEMUAN") return Boolean(e.unlisted);
@@ -457,7 +458,7 @@ function renderSessionDetailCard(state, session, summaries, matchedCount, varian
   const filteredSummaries = summaries.filter((s) => {
     if (state.entryGudang && String(s.gudang || "").trim().toLowerCase() !== state.entryGudang.toLowerCase()) return false;
     if (state.entryLocation && String(s.location || "").trim().toLowerCase() !== state.entryLocation.toLowerCase()) return false;
-    if (!matchesWildcardQuery(state.entrySearch, s.itemCode, s.description, s.gudang, s.location)) return false;
+    if (!matchesWildcardQuery(state.entrySearch, s.itemCode, s.description, s.gudang, s.location, s.customer)) return false;
     if (state.entryStatusFilter === "TEMUAN") return s.unlisted;
     if (state.entryStatusFilter === "SESUAI") return !s.unlisted && isZeroQty(s.netVariance);
     if (state.entryStatusFilter === "SELISIH") return !s.unlisted && !isZeroQty(s.netVariance);
@@ -621,6 +622,7 @@ function renderEntriesTable(entries, lineIdx, flashIds, canEdit = false) {
           <th>Kode &amp; Baris</th>
           <th>Deskripsi</th>
           <th>Gudang / Loc</th>
+          <th>Customer</th>
           <th class="num">Sistem</th>
           <th class="num">Aktual</th>
           <th class="num">Selisih</th>
@@ -635,6 +637,7 @@ function renderEntriesTable(entries, lineIdx, flashIds, canEdit = false) {
           .map((e) => {
             const lno = lineIdx.get(e.id);
             const isFlash = flashIds.has(e.id);
+            const customer = normalizeCustomerForItem(e.gudang, e.location, e.customer);
             return `
               <tr class="${isFlash ? "live-flash" : ""}">
                 <td>
@@ -652,6 +655,7 @@ function renderEntriesTable(entries, lineIdx, flashIds, canEdit = false) {
                   <div>${esc(e.gudang || "-")}</div>
                   <div class="helper-text">${esc(e.location || "-")}</div>
                 </td>
+                <td>${customer ? `<span style="font-weight:600;color:var(--primary);">${esc(customer)}</span>` : `<span class="helper-text">-</span>`}</td>
                 <td class="num">${e.unlisted ? "-" : formatQty(e.systemQty)} <span class="helper-text">${esc(e.um)}</span></td>
                 <td class="num" style="font-weight:700;white-space:nowrap;">
                   ${
@@ -701,6 +705,7 @@ function renderSummaryTable(summaries) {
           <th>Kode</th>
           <th>Deskripsi</th>
           <th>Gudang / Loc</th>
+          <th>Customer</th>
           <th class="num">Baris</th>
           <th class="num">Sistem</th>
           <th class="num">Total Aktual</th>
@@ -711,7 +716,9 @@ function renderSummaryTable(summaries) {
       <tbody>
         ${summaries
           .map(
-            (s) => `
+            (s) => {
+              const customer = normalizeCustomerForItem(s.gudang, s.location, s.customer);
+              return `
             <tr>
               <td class="mono" style="font-weight:700;color:${s.unlisted ? "var(--warning)" : "var(--primary)"};">${esc(s.itemCode)}</td>
               <td style="font-weight:600;">${esc(s.description)}</td>
@@ -719,13 +726,15 @@ function renderSummaryTable(summaries) {
                 <div>${esc(s.gudang || "-")}</div>
                 <div class="helper-text">${esc(s.location || "-")}</div>
               </td>
+              <td>${customer ? `<span style="font-weight:600;color:var(--primary);">${esc(customer)}</span>` : `<span class="helper-text">-</span>`}</td>
               <td class="num">${s.lineCount}</td>
               <td class="num">${s.unlisted ? "-" : formatQty(s.systemQty)} <span class="helper-text">${esc(s.um)}</span></td>
               <td class="num" style="font-weight:700;">${formatQty(s.totalActualQty)} <span class="helper-text">${esc(s.um)}</span></td>
               <td class="num">${s.unlisted ? "-" : formatSignedQty(s.netVariance)}</td>
               <td>${varianceBadge(s.netVariance, s.unlisted)}</td>
             </tr>
-          `
+          `;
+            }
           )
           .join("")}
       </tbody>
@@ -745,6 +754,7 @@ function renderUncountedTable(items, canEdit = false) {
           <th>Deskripsi</th>
           <th>Gudang</th>
           <th>Location</th>
+          <th>Customer</th>
           <th class="num">Qty Sistem</th>
           ${canEdit ? `<th style="text-align:right;">Aksi</th>` : ""}
         </tr>
@@ -753,12 +763,15 @@ function renderUncountedTable(items, canEdit = false) {
         ${items
           .slice(0, 200)
           .map(
-            (m) => `
+            (m) => {
+              const customer = normalizeCustomerForItem(m.gudang, m.location, m.customer);
+              return `
             <tr class="${canEdit ? "row-clickable" : ""}" ${canEdit ? `data-pick-master="${esc(m.id)}"` : ""}>
               <td class="mono" style="font-weight:700;color:var(--primary);">${esc(m.itemCode)}</td>
               <td>${esc(m.description)}</td>
               <td>${esc(m.gudang || "-")}</td>
               <td>${esc(m.location || "-")}</td>
+              <td>${customer ? `<span style="font-weight:600;color:var(--primary);">${esc(customer)}</span>` : `<span class="helper-text">-</span>`}</td>
               <td class="num">${formatQty(m.qty)} <span class="helper-text">${esc(m.um)}</span></td>
               ${
                 canEdit
@@ -766,7 +779,8 @@ function renderUncountedTable(items, canEdit = false) {
                   : ""
               }
             </tr>
-          `
+          `;
+            }
           )
           .join("")}
       </tbody>
@@ -779,7 +793,7 @@ export function getSortedFilteredMasterItems(state) {
   const filtered = state.masterItems.filter((m) => {
     if (state.masterGudang && String(m.gudang || "").trim().toLowerCase() !== state.masterGudang.toLowerCase()) return false;
     if (state.masterLocation && String(m.location || "").trim().toLowerCase() !== state.masterLocation.toLowerCase()) return false;
-    return matchesWildcardQuery(state.masterSearch, m.itemCode, m.description, m.gudang, m.location, m.um);
+    return matchesWildcardQuery(state.masterSearch, m.itemCode, m.description, m.gudang, m.location, m.customer, m.um);
   });
   const sort = state.masterSort || "code_asc";
   return [...filtered].sort((a, b) => {
@@ -904,6 +918,7 @@ export function renderMasterView(state) {
                     <th>U/M</th>
                     <th>Gudang</th>
                     <th>Location</th>
+                    <th>Customer</th>
                     <th class="num">Qty Sistem</th>
                     <th style="text-align:center;">Aksi</th>
                   </tr>
@@ -913,6 +928,7 @@ export function renderMasterView(state) {
                     .map(
                       (m, idx) => {
                         const isSelected = canSelect && selectedIds.has(m.id);
+                        const customer = normalizeCustomerForItem(m.gudang, m.location, m.customer);
                         return `
                       <tr class="${isSelected ? "row-selected" : ""}">
                         ${
@@ -926,6 +942,7 @@ export function renderMasterView(state) {
                         <td>${esc(m.um || "Pcs")}</td>
                         <td>${esc(m.gudang || "-")}</td>
                         <td>${esc(m.location || "-")}</td>
+                        <td>${customer ? `<span style="font-weight:600;color:var(--primary);">${esc(customer)}</span>` : `<span class="helper-text">-</span>`}</td>
                         <td class="num">${formatQty(m.qty)}</td>
                         <td style="text-align:right;white-space:nowrap;">
                           <button class="btn btn-sm" data-action="label-master" data-id="${esc(m.id)}">Label</button>

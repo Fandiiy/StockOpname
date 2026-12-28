@@ -35,6 +35,7 @@ import {
   generateUnlistedItemCode,
   isValidEmail,
   masterItemKey,
+  normalizeCustomerForItem,
   todayIsoDate,
   unlistedMasterItemId
 } from "./utils.js";
@@ -389,20 +390,31 @@ export async function updateOpnameSession(workspaceId, sessionId, draft) {
   });
 }
 
-export async function addMasterEntry(workspaceId, sessionId, masterItem, actualQty, note, currentEntries = []) {
+export async function addMasterEntry(
+  workspaceId,
+  sessionId,
+  masterItem,
+  actualQty,
+  note,
+  currentEntries = [],
+  customer = masterItem.customer
+) {
   const systemQty = clampQty(masterItem.qty);
   const clampedActual = clampQty(actualQty);
   const variance = computeVariance(clampedActual, systemQty);
   const entryId = buildSafeId("en");
   const cleanNote = String(note || "").trim().slice(0, 240);
+  const location = String(masterItem.location || "").trim().slice(0, 60);
+  const gudang = String(masterItem.gudang || "").trim().slice(0, 80);
 
   const entryPayload = {
     masterItemId: String(masterItem.id || "").trim(),
     itemCode: String(masterItem.itemCode || "").trim().slice(0, 64),
     description: String(masterItem.description || "").trim().slice(0, 160),
     um: String(masterItem.um || "Pcs").trim().slice(0, 24) || "Pcs",
-    location: String(masterItem.location || "").trim().slice(0, 60),
-    gudang: String(masterItem.gudang || "").trim().slice(0, 80),
+    location,
+    gudang,
+    customer: normalizeCustomerForItem(gudang, location, customer),
     systemQty,
     actualQty: clampedActual,
     variance,
@@ -458,6 +470,7 @@ export async function addUnlistedEntry(workspaceId, sessionId, draft, currentEnt
     um,
     location,
     gudang,
+    customer: normalizeCustomerForItem(gudang, location, draft.customer),
     systemQty: 0,
     actualQty,
     variance: computeVariance(actualQty, 0),
@@ -488,16 +501,25 @@ export async function addUnlistedEntry(workspaceId, sessionId, draft, currentEnt
   return { entryId, itemCode };
 }
 
-export async function updateOpnameEntry(workspaceId, sessionId, entry, newActualQty, newNote, currentEntries = []) {
+export async function updateOpnameEntry(
+  workspaceId,
+  sessionId,
+  entry,
+  newActualQty,
+  newNote,
+  currentEntries = [],
+  newCustomer = entry.customer
+) {
   const clampedActual = clampQty(newActualQty);
   const sysQty = entry.unlisted ? 0 : clampQty(entry.systemQty);
   const variance = computeVariance(clampedActual, sysQty);
   const cleanNote = String(newNote ?? entry.note ?? "").trim().slice(0, 240);
+  const cleanCustomer = normalizeCustomerForItem(entry.gudang, entry.location, newCustomer);
 
   const now = new Date();
   const nextEntries = currentEntries.map((e) =>
     e.id === entry.id
-      ? { ...e, actualQty: clampedActual, variance, note: cleanNote, updatedAt: now }
+      ? { ...e, actualQty: clampedActual, variance, note: cleanNote, customer: cleanCustomer, updatedAt: now }
       : e
   );
   const counts = computeSessionCounts(nextEntries);
@@ -507,6 +529,7 @@ export async function updateOpnameEntry(workspaceId, sessionId, entry, newActual
     actualQty: clampedActual,
     variance,
     note: cleanNote,
+    customer: cleanCustomer,
     updatedAt: serverTimestamp()
   });
   batch.update(doc(db, "users", workspaceId, "opname_sessions", sessionId), {
@@ -575,6 +598,7 @@ function buildArchivedEntryPayload(raw) {
     um: String(raw.um || "Pcs").trim().slice(0, 24) || "Pcs",
     location: String(raw.location || "").trim().slice(0, 60),
     gudang: String(raw.gudang || "").trim().slice(0, 80),
+    customer: normalizeCustomerForItem(raw.gudang, raw.location, raw.customer),
     systemQty: sysQty,
     actualQty: actQty,
     variance: computeVariance(actQty, sysQty),
@@ -701,12 +725,15 @@ function buildSafeId(prefix = "m") {
 }
 
 export async function saveMasterItem(workspaceId, draft, existingId = null) {
+  const gudang = String(draft.gudang || "").trim().slice(0, 80);
+  const location = String(draft.location || "").trim().slice(0, 60);
   const clean = {
     itemCode: String(draft.itemCode || "").trim().slice(0, 64),
     description: String(draft.description || "").trim().slice(0, 160),
     um: String(draft.um || "Pcs").trim().slice(0, 24) || "Pcs",
-    gudang: String(draft.gudang || "").trim().slice(0, 80),
-    location: String(draft.location || "").trim().slice(0, 60),
+    gudang,
+    location,
+    customer: normalizeCustomerForItem(gudang, location, draft.customer),
     qty: clampQty(draft.qty)
   };
   if (!clean.itemCode || !clean.description) {
@@ -751,12 +778,15 @@ export async function importMasterItemsBatch(workspaceId, importedItems, existin
     const chunk = importedItems.slice(i, i + MAX_BATCH_OPS);
     const batch = writeBatch(db);
     chunk.forEach((item) => {
+      const gudang = String(item.gudang || "").trim().slice(0, 80);
+      const location = String(item.location || "").trim().slice(0, 60);
       const clean = {
         itemCode: String(item.itemCode || "").trim().slice(0, 64),
         description: String(item.description || "").trim().slice(0, 160),
         um: String(item.um || "Pcs").trim().slice(0, 24) || "Pcs",
-        gudang: String(item.gudang || "").trim().slice(0, 80),
-        location: String(item.location || "").trim().slice(0, 60),
+        gudang,
+        location,
+        customer: normalizeCustomerForItem(gudang, location, item.customer),
         qty: clampQty(item.qty)
       };
       const key = masterItemKey(clean.itemCode, clean.gudang, clean.location);

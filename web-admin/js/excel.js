@@ -11,6 +11,7 @@ import {
   formatDateTime,
   isZeroQty,
   masterItemKey,
+  normalizeCustomerForItem,
   parseSpreadsheetQty,
   roundQty,
   safeFileName,
@@ -78,7 +79,7 @@ export function exportSessionExcel(session, entries) {
     [`REKAP PER ITEM — ${session.title || ""} (${session.sessionDate || ""})`],
     ["Qty Sistem dihitung 1x per item unik; Total Aktual adalah penjumlahan seluruh baris input."],
     [],
-    ["No", "Item Code", "Description", "U/M", "Location", "Gudang", "Jml Baris", "Qty Sistem", "Total Aktual", "Selisih Akhir", "Status"]
+    ["No", "Item Code", "Description", "U/M", "Location", "Gudang", "Customer", "Jml Baris", "Qty Sistem", "Total Aktual", "Selisih Akhir", "Status"]
   ];
   summaries.forEach((s, idx) => {
     const status = s.unlisted
@@ -95,6 +96,7 @@ export function exportSessionExcel(session, entries) {
       s.um,
       s.location,
       s.gudang,
+      normalizeCustomerForItem(s.gudang, s.location, s.customer),
       s.lineCount,
       s.systemQty,
       s.totalActualQty,
@@ -107,6 +109,7 @@ export function exportSessionExcel(session, entries) {
       "",
       "",
       "TOTAL",
+      "",
       "",
       "",
       "",
@@ -123,7 +126,7 @@ export function exportSessionExcel(session, entries) {
     [`DETAIL STOK AKTUAL — ${session.title || ""} (${session.sessionDate || ""})`],
     [`Gudang: ${session.warehouse || "-"} | PIC Counter: ${session.picCounter || "-"} | PIC Checker: ${session.picChecker || "-"}`],
     [],
-    ["No", "Item Code", "Description", "U/M", "Location", "Gudang", "Qty Sistem", "Qty Aktual", "Selisih", "Status", "Catatan", "Waktu Input"]
+    ["No", "Item Code", "Description", "U/M", "Location", "Gudang", "Customer", "Qty Sistem", "Qty Aktual", "Selisih", "Status", "Catatan", "Waktu Input"]
   ];
   entries.forEach((e, idx) => {
     const status = e.unlisted
@@ -140,6 +143,7 @@ export function exportSessionExcel(session, entries) {
       e.um || "Pcs",
       e.location || "",
       e.gudang || "",
+      normalizeCustomerForItem(e.gudang, e.location, e.customer),
       roundQty(e.systemQty),
       roundQty(e.actualQty),
       roundQty(e.variance),
@@ -156,11 +160,11 @@ export function exportSessionExcel(session, entries) {
   ws1["!cols"] = [{ wch: 32 }, { wch: 40 }];
   ws2["!cols"] = [
     { wch: 6 }, { wch: 18 }, { wch: 34 }, { wch: 9 }, { wch: 16 },
-    { wch: 18 }, { wch: 10 }, { wch: 13 }, { wch: 14 }, { wch: 14 }, { wch: 12 }
+    { wch: 18 }, { wch: 24 }, { wch: 10 }, { wch: 13 }, { wch: 14 }, { wch: 14 }, { wch: 12 }
   ];
   ws3["!cols"] = [
     { wch: 6 }, { wch: 18 }, { wch: 34 }, { wch: 9 }, { wch: 16 },
-    { wch: 18 }, { wch: 13 }, { wch: 13 }, { wch: 13 }, { wch: 12 }, { wch: 28 }, { wch: 18 }
+    { wch: 18 }, { wch: 24 }, { wch: 13 }, { wch: 13 }, { wch: 13 }, { wch: 12 }, { wch: 28 }, { wch: 18 }
   ];
   XLSX.utils.book_append_sheet(wb, ws1, "Ringkasan Opname");
   XLSX.utils.book_append_sheet(wb, ws2, "Rekap Per Item");
@@ -182,7 +186,7 @@ export function exportAllSessionsExcel(sessions, entriesBySessionMap) {
   const allEntryRows = [
     ["SEMUA BARIS STOK AKTUAL"],
     [],
-    ["Tanggal", "Judul Sesi", "Status Sesi", "PIC Counter", "PIC Checker", "Item Code", "Description", "U/M", "Location", "Gudang", "Qty Sistem", "Qty Aktual", "Selisih", "Status", "Catatan"]
+    ["Tanggal", "Judul Sesi", "Status Sesi", "PIC Counter", "PIC Checker", "Item Code", "Description", "U/M", "Location", "Gudang", "Customer", "Qty Sistem", "Qty Aktual", "Selisih", "Status", "Catatan"]
   ];
 
   sessions.forEach((s, idx) => {
@@ -225,6 +229,7 @@ export function exportAllSessionsExcel(sessions, entriesBySessionMap) {
         e.um || "Pcs",
         e.location || "",
         e.gudang || "",
+        normalizeCustomerForItem(e.gudang, e.location, e.customer),
         roundQty(e.systemQty),
         roundQty(e.actualQty),
         roundQty(e.variance),
@@ -243,7 +248,7 @@ export function exportAllSessionsExcel(sessions, entriesBySessionMap) {
   ];
   ws2["!cols"] = [
     { wch: 12 }, { wch: 26 }, { wch: 10 }, { wch: 18 }, { wch: 18 }, { wch: 18 }, { wch: 32 }, { wch: 9 },
-    { wch: 15 }, { wch: 16 }, { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 11 }, { wch: 28 }
+    { wch: 15 }, { wch: 16 }, { wch: 24 }, { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 11 }, { wch: 28 }
   ];
   XLSX.utils.book_append_sheet(wb, ws1, "Ringkasan Sesi");
   XLSX.utils.book_append_sheet(wb, ws2, "Semua Item Aktual");
@@ -256,13 +261,14 @@ export function exportAllSessionsExcel(sessions, entriesBySessionMap) {
 export function exportMasterTemplateExcel() {
   const XLSX = requireXlsx();
   const rows = [
-    ["Warehouse", "Item", "Description", "U/M", "Location", "Location On Hand"],
-    ["DPIL", "DP-330S-T", "330S 50M", "RL", "PFG", 995],
-    ["DPIL", "DP-S20MK", "THINNER", "CAN", "PFG", 9.5]
+    ["Warehouse", "Item", "Description", "U/M", "Location", "Customer", "Location On Hand"],
+    ["DPIL", "DP-330S-T", "330S 50M", "RL", "PFG", "", 995],
+    ["DPIL", "DP-S20MK", "THINNER", "CAN", "PFG", "", 9.5],
+    ["DPIL", "DP-MFG-001", "CONTOH BARANG MFG", "PCS", "MFG", "PT Contoh Customer", 10]
   ];
   const wb = XLSX.utils.book_new();
   const ws = XLSX.utils.aoa_to_sheet(rows);
-  ws["!cols"] = [{ wch: 14 }, { wch: 18 }, { wch: 30 }, { wch: 10 }, { wch: 14 }, { wch: 18 }];
+  ws["!cols"] = [{ wch: 14 }, { wch: 18 }, { wch: 30 }, { wch: 10 }, { wch: 14 }, { wch: 24 }, { wch: 18 }];
   XLSX.utils.book_append_sheet(wb, ws, "Master Data");
   const fname = "Template_Master_StokOpname.xlsx";
   XLSX.writeFile(wb, fname);
@@ -271,7 +277,7 @@ export function exportMasterTemplateExcel() {
 
 export function exportMasterDataExcel(masterItems) {
   const XLSX = requireXlsx();
-  const rows = [["Warehouse", "Item", "Description", "U/M", "Location", "Location On Hand"]];
+  const rows = [["Warehouse", "Item", "Description", "U/M", "Location", "Customer", "Location On Hand"]];
   masterItems.forEach((m) => {
     rows.push([
       m.gudang || "",
@@ -279,12 +285,13 @@ export function exportMasterDataExcel(masterItems) {
       m.description || "",
       m.um || "Pcs",
       m.location || "",
+      normalizeCustomerForItem(m.gudang, m.location, m.customer),
       roundQty(m.qty)
     ]);
   });
   const wb = XLSX.utils.book_new();
   const ws = XLSX.utils.aoa_to_sheet(sanitizeRowsForExcel(rows));
-  ws["!cols"] = [{ wch: 16 }, { wch: 20 }, { wch: 36 }, { wch: 10 }, { wch: 16 }, { wch: 18 }];
+  ws["!cols"] = [{ wch: 16 }, { wch: 20 }, { wch: 36 }, { wch: 10 }, { wch: 16 }, { wch: 24 }, { wch: 18 }];
   XLSX.utils.book_append_sheet(wb, ws, "Master Data");
   const fname = `MasterData_StokOpname_${new Date().toISOString().slice(0, 10)}.xlsx`;
   XLSX.writeFile(wb, fname);
@@ -302,6 +309,7 @@ function detectColumns(headers) {
     description: -1,
     um: -1,
     location: -1,
+    customer: -1,
     qty: -1
   };
   const used = new Set();
@@ -319,6 +327,8 @@ function detectColumns(headers) {
       col.um = idx; used.add(idx);
     } else if (col.location === -1 && (h === "location" || h === "lokasi" || h === "loc" || h === "bin" || h === "rak")) {
       col.location = idx; used.add(idx);
+    } else if (col.customer === -1 && (h === "customer" || h === "nama customer" || h === "customer name" || h === "pelanggan" || h === "cust")) {
+      col.customer = idx; used.add(idx);
     } else if (
       col.qty === -1 &&
       (h === "location on hand" || h === "location o" || h.startsWith("location on") || h === "on hand" || h === "qty" || h === "qty sistem" || h === "stok" || h === "stock")
@@ -368,6 +378,7 @@ export async function parseMasterFile(file, existingMasterItems = []) {
   if (col.description >= 0) matchedColumns.push(String(headers[col.description]));
   if (col.um >= 0) matchedColumns.push(String(headers[col.um]));
   if (col.location >= 0) matchedColumns.push(String(headers[col.location]));
+  if (col.customer >= 0) matchedColumns.push(String(headers[col.customer]));
   if (col.qty >= 0) matchedColumns.push(String(headers[col.qty]));
 
   const existingKeys = new Set(existingMasterItems.map((m) => masterItemKey(m.itemCode, m.gudang, m.location)));
@@ -385,6 +396,8 @@ export async function parseMasterFile(file, existingMasterItems = []) {
     }
     const gudang = col.gudang >= 0 ? String(row[col.gudang] ?? "").trim().slice(0, 80) : "";
     const location = col.location >= 0 ? String(row[col.location] ?? "").trim().slice(0, 60) : "";
+    const rawCustomer = col.customer >= 0 ? String(row[col.customer] ?? "").trim() : "";
+    const customer = normalizeCustomerForItem(gudang, location, rawCustomer);
     const um = (col.um >= 0 ? String(row[col.um] ?? "").trim() : "") || "Pcs";
     const qty = col.qty >= 0 ? parseSpreadsheetQty(row[col.qty]) : 0;
 
@@ -395,6 +408,7 @@ export async function parseMasterFile(file, existingMasterItems = []) {
       um: um.slice(0, 24),
       gudang,
       location,
+      customer,
       qty
     });
   }

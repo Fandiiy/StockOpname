@@ -106,6 +106,19 @@ export function masterItemKey(itemCode, gudang, location) {
   return `${norm(itemCode)}||${norm(gudang)}||${norm(location)}`;
 }
 
+export function isDpilMfg(gudang, location) {
+  return (
+    String(gudang ?? "").trim().toUpperCase() === "DPIL" &&
+    String(location ?? "").trim().toUpperCase() === "MFG"
+  );
+}
+
+export function normalizeCustomerForItem(gudang, location, customer) {
+  return isDpilMfg(gudang, location)
+    ? String(customer ?? "").trim().slice(0, 120)
+    : "";
+}
+
 export function matchesWildcardQuery(query, ...fields) {
   const cleanQuery = String(query ?? "").trim().toLowerCase();
   if (!cleanQuery) return true;
@@ -184,6 +197,7 @@ export function summarizeByItem(entries) {
       um: latest.um || "Pcs",
       location: latest.location || "",
       gudang: latest.gudang || "",
+      customer: normalizeCustomerForItem(latest.gudang, latest.location, latest.customer),
       systemQty,
       totalActualQty,
       netVariance: computeVariance(totalActualQty, systemQty),
