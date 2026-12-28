@@ -180,7 +180,7 @@ export function exportAllSessionsExcel(sessions, entriesBySessionMap) {
   const allEntryRows = [
     ["SEMUA BARIS STOK AKTUAL"],
     [],
-    ["Tanggal", "Judul Sesi", "Status Sesi", "Item Code", "Description", "U/M", "Location", "Gudang", "Qty Sistem", "Qty Aktual", "Selisih", "Status", "Catatan"]
+    ["Tanggal", "Judul Sesi", "Status Sesi", "PIC Counter", "PIC Checker", "Item Code", "Description", "U/M", "Location", "Gudang", "Qty Sistem", "Qty Aktual", "Selisih", "Status", "Catatan"]
   ];
 
   sessions.forEach((s, idx) => {
@@ -216,6 +216,8 @@ export function exportAllSessionsExcel(sessions, entriesBySessionMap) {
         s.sessionDate || "",
         s.title || "",
         s.status === "SELESAI" ? "Selesai" : "Draft",
+        s.picCounter || "",
+        s.picChecker || "",
         e.itemCode || "",
         e.description || "",
         e.um || "Pcs",
@@ -238,7 +240,7 @@ export function exportAllSessionsExcel(sessions, entriesBySessionMap) {
     { wch: 10 }, { wch: 26 }, { wch: 10 }, { wch: 9 }, { wch: 9 }, { wch: 9 }, { wch: 10 }
   ];
   ws2["!cols"] = [
-    { wch: 12 }, { wch: 26 }, { wch: 10 }, { wch: 18 }, { wch: 32 }, { wch: 9 },
+    { wch: 12 }, { wch: 26 }, { wch: 10 }, { wch: 18 }, { wch: 18 }, { wch: 18 }, { wch: 32 }, { wch: 9 },
     { wch: 15 }, { wch: 16 }, { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 11 }, { wch: 28 }
   ];
   XLSX.utils.book_append_sheet(wb, ws1, "Ringkasan Sesi");
