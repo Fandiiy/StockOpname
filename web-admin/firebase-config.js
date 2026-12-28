@@ -18,6 +18,6 @@ export const DEFAULT_FIREBASE_META = {
   databaseId: "ai-studio-android-stokopna-94d9c0e8-142d-404d-9cc6-7e8c5bb5dbc7",
   defaultAdminEmail: "muhamadirfandi09@gmail.com",
   // Opsional: isi jika tidak deploy di Firebase Hosting
-  apiKey: "",
-  appId: ""
+  apiKey: "AIzaSyAeXWQTierwCZYmM0bcxe-4ofemp7WgrH4",
+  appId: "1:548651392281:web:822409e96d546c6a7af988"
 };
