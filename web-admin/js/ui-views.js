@@ -748,7 +748,8 @@ export function renderMasterView(state) {
   const start = (page - 1) * PAGE_SIZE;
   const pageItems = filtered.slice(start, start + PAGE_SIZE);
 
-  const canSelect = state.isDefaultAdmin;
+  const canSelect = true;
+  const canDeleteAllMaster = state.isDefaultAdmin;
   const selectedIds = state.selectedMasterIds || new Set();
   const selectedCount = selectedIds.size;
   const pageSelectedCount = pageItems.filter((m) => selectedIds.has(m.id)).length;
@@ -771,7 +772,7 @@ export function renderMasterView(state) {
           <button class="btn btn-sm" data-action="open-import-master">Impor Excel / CSV</button>
           <button class="btn btn-sm btn-primary" data-action="add-master">+ Tambah Barang</button>
           ${
-            canSelect && state.masterItems.length > 0
+            canDeleteAllMaster && state.masterItems.length > 0
               ? `<button class="btn btn-sm btn-danger-outline" data-action="delete-all-master">Hapus Semua</button>`
               : ""
           }

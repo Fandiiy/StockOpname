@@ -771,9 +771,19 @@ test("Default Admin & Co-Admin manage members; PIC can only create/count DRAFT s
   await assertFails(
     picDb.doc(`users/${DEFAULT_ADMIN_UID}/opname_sessions/sess_pic_new/entries/item_1`).delete()
   );
-  // Co-Admin CANNOT delete master items or sessions (even other or legacy sessions)
-  await assertFails(
-    coAdminDb.doc(`users/${DEFAULT_ADMIN_UID}/master_items/item_1`).delete()
+  // Co-Admin CAN delete master_items, but CANNOT delete sessions (even other or legacy sessions)
+  await assertSucceeds(
+    coAdminDb.doc(`users/${DEFAULT_ADMIN_UID}/master_items/item_coadmin_del`).set({
+      itemCode: "ITM-DEL",
+      description: "Barang Hapus Co-Admin",
+      um: "Pcs",
+      qty: 1,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+  await assertSucceeds(
+    coAdminDb.doc(`users/${DEFAULT_ADMIN_UID}/master_items/item_coadmin_del`).delete()
   );
   await assertFails(
     coAdminDb.doc(`users/${DEFAULT_ADMIN_UID}/opname_sessions/sess_pic_new`).delete()

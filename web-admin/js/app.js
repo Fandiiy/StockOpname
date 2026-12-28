@@ -1729,7 +1729,6 @@ document.addEventListener("click", async (e) => {
         break;
       }
       case "select-all-filtered-master": {
-        if (!state.isDefaultAdmin) return;
         getFilteredMasterItems().forEach((m) => state.selectedMasterIds.add(m.id));
         render();
         break;
@@ -1739,7 +1738,6 @@ document.addEventListener("click", async (e) => {
         render();
         break;
       case "delete-selected-master": {
-        if (!state.isDefaultAdmin) return;
         const ids = [...state.selectedMasterIds];
         if (ids.length === 0) return;
         openConfirmModal({

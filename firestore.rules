@@ -239,7 +239,7 @@ service cloud.firestore {
                        email != 'muhamadirfandi09@gmail.com';
     }
 
-    // 2. Master Data Barang (Read: Admin & PIC; Create/Update: Admin; Delete: Default Admin saja)
+    // 2. Master Data Barang (Read: Admin & PIC; Create/Update/Delete: Admin & Co-Admin)
     match /users/{workspaceId}/master_items/{itemId} {
       allow get: if isWorkspaceMember(workspaceId) && isValidId(itemId);
       allow list: if isWorkspaceMember(workspaceId);
@@ -256,7 +256,7 @@ service cloud.firestore {
                        incoming().createdAt == existing().createdAt &&
                        incoming().diff(existing()).affectedKeys().hasOnly(['itemCode', 'description', 'um', 'location', 'gudang', 'qty', 'updatedAt']);
 
-      allow delete: if isWorkspaceOwner(workspaceId) && isValidId(itemId);
+      allow delete: if isAdmin(workspaceId) && isValidId(itemId);
     }
 
     // 3. Sesi Stok Opname
