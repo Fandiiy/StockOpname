@@ -4,6 +4,11 @@
  */
 import { DEFAULT_FIREBASE_META } from "../firebase-config.js";
 import {
+  buildLabelCardHtml,
+  downloadBarcodeSvg,
+  openPrintLabelsWindow
+} from "./barcode.js";
+import {
   exportAllSessionsExcel,
   exportMasterDataExcel,
   exportMasterTemplateExcel,
@@ -11,10 +16,14 @@ import {
   parseMasterFile
 } from "./excel.js";
 import {
+  addMasterEntry,
+  addUnlistedEntry,
   clearWebConfig,
+  createOpnameSession,
   deleteAllMasterItems,
   deleteAllSessions,
   deleteMasterItem,
+  deleteOpnameEntry,
   deleteSessionWithEntries,
   fetchEntriesForSession,
   finishSession,
@@ -34,7 +43,10 @@ import {
   subscribeMasterItems,
   subscribeMembers,
   subscribeSessionEntries,
-  subscribeSessions
+  subscribeSessions,
+  updateOpnameEntry,
+  updateOpnameSession,
+  updateWorkspaceTitle
 } from "./firebase-service.js";
 import {
   renderAppShell,
@@ -42,9 +54,19 @@ import {
   renderDashboardView,
   renderDeniedScreen,
   renderMasterView,
-  renderMembersView
+  renderMembersView,
+  renderReportsSyncView
 } from "./ui-views.js";
-import { esc, formatQty, parseInputQty } from "./utils.js";
+import {
+  clampQty,
+  esc,
+  formatQty,
+  masterItemKey,
+  matchesWildcardQuery,
+  parseInputQty,
+  summarizeByItem,
+  todayIsoDate
+} from "./utils.js";
 
 const appRoot = document.getElementById("app");
 const modalRoot = document.getElementById("modal-root");
@@ -91,6 +113,18 @@ const state = {
 let unsubs = [];
 let entriesUnsub = null;
 let initialEntriesLoaded = false;
+let activeCameraStream = null;
+let activeScanLoop = false;
+
+function stopCameraScanner() {
+  activeScanLoop = false;
+  if (activeCameraStream) {
+    activeCameraStream.getTracks().forEach((t) => {
+      try { t.stop(); } catch { /* noop */ }
+    });
+    activeCameraStream = null;
+  }
+}
 
 function cleanupSubscriptions() {
   unsubs.forEach((fn) => {
@@ -114,6 +148,7 @@ function toast(message, type = "info") {
 }
 
 function closeModal() {
+  stopCameraScanner();
   modalRoot.innerHTML = "";
 }
 
@@ -187,6 +222,8 @@ function render() {
   const bodyHtml =
     state.activeTab === "master"
       ? renderMasterView(state)
+      : state.activeTab === "reports"
+      ? renderReportsSyncView(state)
       : state.activeTab === "members"
       ? renderMembersView(state)
       : renderDashboardView(state);
@@ -347,17 +384,25 @@ function openConfigModal() {
   });
 
   document.getElementById("cfg-json")?.addEventListener("input", (e) => {
+    const raw = e.target.value.trim();
+    if (!raw) return;
+    let parsed = null;
     try {
-      const raw = e.target.value.trim();
-      if (!raw.startsWith("{")) return;
-      const parsed = JSON.parse(raw);
-      if (parsed.apiKey) document.getElementById("cfg-apikey").value = parsed.apiKey;
-      if (parsed.appId) document.getElementById("cfg-appid").value = parsed.appId;
-      if (parsed.projectId) document.getElementById("cfg-project").value = parsed.projectId;
-      if (parsed.authDomain) document.getElementById("cfg-auth").value = parsed.authDomain;
-      if (parsed.messagingSenderId) document.getElementById("cfg-sender").value = parsed.messagingSenderId;
-      if (parsed.databaseId) document.getElementById("cfg-db").value = parsed.databaseId;
-    } catch { /* wait until valid JSON */ }
+      parsed = JSON.parse(raw);
+    } catch {
+      parsed = {};
+      for (const key of ["apiKey", "appId", "projectId", "authDomain", "messagingSenderId", "databaseId"]) {
+        const re = new RegExp(`["']?${key}["']?\\s*:\\s*["']([^"']+)["']`);
+        const m = raw.match(re);
+        if (m) parsed[key] = m[1].trim();
+      }
+    }
+    if (parsed.apiKey) document.getElementById("cfg-apikey").value = parsed.apiKey;
+    if (parsed.appId) document.getElementById("cfg-appid").value = parsed.appId;
+    if (parsed.projectId) document.getElementById("cfg-project").value = parsed.projectId;
+    if (parsed.authDomain) document.getElementById("cfg-auth").value = parsed.authDomain;
+    if (parsed.messagingSenderId) document.getElementById("cfg-sender").value = parsed.messagingSenderId;
+    if (parsed.databaseId) document.getElementById("cfg-db").value = parsed.databaseId;
   });
 
   document.getElementById("cfg-reset")?.addEventListener("click", () => {
@@ -385,14 +430,772 @@ function openConfigModal() {
   });
 }
 
-function openMasterFormModal(existing = null) {
+function getFilteredMasterItems() {
+  return state.masterItems.filter((m) => {
+    if (state.masterGudang && String(m.gudang || "").trim().toLowerCase() !== state.masterGudang.toLowerCase()) return false;
+    if (state.masterLocation && String(m.location || "").trim().toLowerCase() !== state.masterLocation.toLowerCase()) return false;
+    return matchesWildcardQuery(state.masterSearch, m.itemCode, m.description, m.gudang, m.location, m.um);
+  });
+}
+
+function getActiveSession() {
+  return state.sessions.find((s) => s.id === state.selectedSessionId) || null;
+}
+
+function canEditSession(session) {
+  if (!session || session.status !== "DRAFT") return false;
+  return (
+    String(session.createdByEmail || "").trim().toLowerCase() ===
+    String(state.user?.email || "").trim().toLowerCase()
+  );
+}
+
+function uniqueSortedValues(values) {
+  const seen = new Map();
+  values.forEach((v) => {
+    const clean = String(v || "").trim();
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (!seen.has(key)) seen.set(key, clean);
+  });
+  return Array.from(seen.values()).sort((a, b) => a.localeCompare(b, "id"));
+}
+
+function openSessionFormModal(existing = null) {
+  const defaultPic = state.user?.displayName || state.user?.email || "Admin";
+  const warehouseOptions = uniqueSortedValues(state.masterItems.map((m) => m.gudang));
+
+  openModal({
+    title: existing ? "Edit Info Sesi Opname" : "Buat Sesi Opname Baru",
+    bodyHtml: `
+      <div class="field-row">
+        <div class="field">
+          <label>Tanggal Sesi *</label>
+          <input class="input mono" id="s-date" type="date" value="${esc(existing?.sessionDate || todayIsoDate())}" />
+        </div>
+        <div class="field">
+          <label>Gudang (Warehouse)</label>
+          <input class="input" id="s-warehouse" list="warehouse-list" maxlength="80" value="${esc(existing?.warehouse || "")}" placeholder="Contoh: Gudang Utama" />
+          <datalist id="warehouse-list">
+            ${warehouseOptions.map((g) => `<option value="${esc(g)}"></option>`).join("")}
+          </datalist>
+        </div>
+      </div>
+      <div class="field">
+        <label>Judul Sesi Opname *</label>
+        <input class="input" id="s-title" maxlength="100" value="${esc(existing?.title || "")}" placeholder="Contoh: Opname Bulanan Rak A" />
+      </div>
+      <div class="field-row">
+        <div class="field">
+          <label>PIC Counter (Penghitung) *</label>
+          <input class="input" id="s-counter" maxlength="80" value="${esc(existing?.picCounter || defaultPic)}" />
+        </div>
+        <div class="field">
+          <label>PIC Checker (Pemeriksa) *</label>
+          <input class="input" id="s-checker" maxlength="80" value="${esc(existing?.picChecker || defaultPic)}" />
+        </div>
+      </div>
+      <div class="field">
+        <label>Catatan (Opsional)</label>
+        <textarea class="textarea" id="s-notes" maxlength="400" placeholder="Area rak, shift, atau instruksi khusus…">${esc(existing?.notes || "")}</textarea>
+      </div>
+    `,
+    footerHtml: `
+      <button class="btn" data-modal-close>Batal</button>
+      <button class="btn btn-primary" id="s-save">${existing ? "Simpan Perubahan" : "Buat Sesi"}</button>
+    `
+  });
+
+  document.getElementById("s-title")?.focus();
+  document.getElementById("s-save")?.addEventListener("click", async () => {
+    const btn = document.getElementById("s-save");
+    btn.disabled = true;
+    try {
+      const draft = {
+        sessionDate: document.getElementById("s-date").value,
+        warehouse: document.getElementById("s-warehouse").value,
+        title: document.getElementById("s-title").value,
+        picCounter: document.getElementById("s-counter").value,
+        picChecker: document.getElementById("s-checker").value,
+        notes: document.getElementById("s-notes").value
+      };
+      if (existing) {
+        await updateOpnameSession(state.workspaceId, existing.id, draft);
+        closeModal();
+        toast("Info sesi opname diperbarui.", "success");
+      } else {
+        const newId = await createOpnameSession(state.workspaceId, state.user, draft);
+        state.activeTab = "dashboard";
+        state.selectedSessionId = newId;
+        state.entryGudang = "";
+        state.entryLocation = "";
+        state.entrySearch = "";
+        state.entryStatusFilter = "ALL";
+        attachEntryListener(newId);
+        closeModal();
+        toast("Sesi opname baru berhasil dibuat (DRAFT).", "success");
+        render();
+      }
+    } catch (err) {
+      toast(err.message || "Gagal menyimpan sesi.", "error");
+      btn.disabled = false;
+    }
+  });
+}
+
+function getItemEntryStats(masterItemId) {
+  const matching = state.activeEntries.filter((e) => e.masterItemId === masterItemId);
+  if (matching.length === 0) return { lineCount: 0, latestQty: 0, totalQty: 0 };
+  const totalQty = clampQty(matching.reduce((acc, x) => acc + Number(x.actualQty || 0), 0));
+  return {
+    lineCount: matching.length,
+    latestQty: clampQty(matching[0].actualQty),
+    totalQty
+  };
+}
+
+function openCountInputModal({
+  title,
+  itemCode,
+  description,
+  um,
+  location,
+  gudang,
+  systemQty,
+  initialActual = "",
+  initialNote = "",
+  currentStockQty = 0,
+  previousLineCount = 0,
+  totalInputtedQty = 0,
+  isNewLine = true,
+  isUnlisted = false,
+  confirmLabel = "Simpan Baris",
+  onConfirm
+}) {
+  const metaParts = [gudang ? `Gdg: ${gudang}` : "", location ? `Loc: ${location}` : "", `U/M: ${um || "Pcs"}`].filter(Boolean);
+  openModal({
+    title: title || (isNewLine ? "Input Hitungan Fisik (Baris Baru)" : "Edit Baris Hitungan"),
+    bodyHtml: `
+      <div class="auth-meta">
+        <div class="mono" style="font-weight:700;color:${isUnlisted ? "var(--warning)" : "var(--primary)"};">
+          ${esc(itemCode)} ${isUnlisted ? `<span class="badge badge-warning" style="margin-left:4px;">TEMUAN</span>` : ""}
+        </div>
+        <div style="font-weight:700;font-size:14px;">${esc(description)}</div>
+        <div class="helper-text">${esc(metaParts.join(" • "))}</div>
+        ${!isUnlisted ? `<div style="margin-top:4px;">Qty Sistem: <strong class="mono">${formatQty(systemQty)} ${esc(um || "Pcs")}</strong></div>` : ""}
+      </div>
+      ${
+        previousLineCount > 0 && isNewLine
+          ? `
+            <div class="current-stock-banner warn">
+              <strong>Sudah ada ${previousLineCount} baris sebelumnya untuk item ini</strong>
+              <span>Stok terakhir diinput: <strong class="mono">${formatQty(currentStockQty)}</strong> • Total akumulasi: <strong class="mono">${formatQty(totalInputtedQty)} ${esc(um || "Pcs")}</strong></span>
+              <span style="font-size:11px;">Menyimpan akan menambahkan baris hitungan baru.</span>
+            </div>
+          `
+          : ""
+      }
+      <div class="field">
+        <label>Qty Aktual (boleh desimal, titik atau koma) *</label>
+        <input class="input mono" id="ci-qty" inputmode="decimal" style="font-size:18px;font-weight:700;" value="${esc(initialActual)}" placeholder="0" />
+      </div>
+      <div class="chip-row">
+        ${!isUnlisted ? `<button type="button" class="chip-btn" data-chip-set="${esc(formatQty(systemQty))}">= Sistem (${formatQty(systemQty)})</button>` : ""}
+        <button type="button" class="chip-btn" data-chip-add="0.5">+0.5</button>
+        <button type="button" class="chip-btn" data-chip-add="1">+1</button>
+        <button type="button" class="chip-btn" data-chip-add="5">+5</button>
+        <button type="button" class="chip-btn" data-chip-add="10">+10</button>
+      </div>
+      <div class="field">
+        <label>Catatan (Opsional)</label>
+        <input class="input" id="ci-note" maxlength="240" value="${esc(initialNote)}" placeholder="Contoh: Dus sobek, rak atas, hasil timbang…" />
+      </div>
+    `,
+    footerHtml: `
+      <button class="btn" data-modal-close>Batal</button>
+      <button class="btn btn-primary" id="ci-save">${esc(confirmLabel)}</button>
+    `
+  });
+
+  const qtyEl = document.getElementById("ci-qty");
+  qtyEl?.focus();
+  qtyEl?.select();
+
+  modalRoot.querySelectorAll("[data-chip-set]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      qtyEl.value = btn.dataset.chipSet;
+      qtyEl.focus();
+    });
+  });
+
+  modalRoot.querySelectorAll("[data-chip-add]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const curr = parseInputQty(qtyEl.value) ?? 0;
+      const add = Number(btn.dataset.chipAdd || 0);
+      qtyEl.value = formatQty(clampQty(curr + add));
+      qtyEl.focus();
+    });
+  });
+
+  const submit = async () => {
+    const qtyVal = parseInputQty(qtyEl.value);
+    if (qtyVal === null) {
+      toast("Masukkan angka Qty Aktual yang valid (≥ 0).", "error");
+      qtyEl.focus();
+      return;
+    }
+    const saveBtn = document.getElementById("ci-save");
+    saveBtn.disabled = true;
+    try {
+      await onConfirm(qtyVal, document.getElementById("ci-note").value);
+      closeModal();
+    } catch (err) {
+      toast(err.message || "Gagal menyimpan hitungan.", "error");
+      saveBtn.disabled = false;
+    }
+  };
+
+  document.getElementById("ci-save")?.addEventListener("click", submit);
+  qtyEl?.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      submit();
+    }
+  });
+}
+
+function openCountInputForMaster(masterItem) {
+  const session = getActiveSession();
+  if (!canEditSession(session)) {
+    toast("Sesi ini tidak dapat diedit oleh akun Anda.", "warning");
+    return;
+  }
+  const stats = getItemEntryStats(masterItem.id);
+  openCountInputModal({
+    itemCode: masterItem.itemCode,
+    description: masterItem.description,
+    um: masterItem.um || "Pcs",
+    location: masterItem.location || "",
+    gudang: masterItem.gudang || "",
+    systemQty: masterItem.qty,
+    initialActual: "",
+    initialNote: "",
+    currentStockQty: stats.latestQty,
+    previousLineCount: stats.lineCount,
+    totalInputtedQty: stats.totalQty,
+    isNewLine: true,
+    isUnlisted: false,
+    confirmLabel: "Simpan Baris Baru",
+    onConfirm: async (qtyVal, note) => {
+      await addMasterEntry(state.workspaceId, session.id, masterItem, qtyVal, note, state.activeEntries);
+      toast(`Ditambahkan: ${masterItem.itemCode} = ${formatQty(qtyVal)} ${masterItem.um || "Pcs"}.`, "success");
+    }
+  });
+}
+
+function openMasterPickerModal() {
+  const session = getActiveSession();
+  if (!canEditSession(session)) return;
+
+  const availableGudang = uniqueSortedValues(state.masterItems.map((m) => m.gudang));
+  let pickSearch = "";
+  let pickGudang = state.entryGudang || "";
+  let pickLoc = state.entryLocation || "";
+
+  openModal({
+    title: "Pilih Barang dari Master Data",
+    large: true,
+    bodyHtml: `
+      <div class="toolbar">
+        <input class="input input-search" id="pk-search" type="search" placeholder="Cari Item Code (pakai *), deskripsi, lokasi…" />
+        <select class="select" id="pk-gudang">
+          <option value="">Semua Gudang</option>
+          ${availableGudang.map((g) => `<option value="${esc(g)}" ${pickGudang === g ? "selected" : ""}>${esc(g)}</option>`).join("")}
+        </select>
+        <select class="select" id="pk-loc"></select>
+      </div>
+      <div id="pk-list" class="picker-list"></div>
+    `,
+    footerHtml: `
+      <button class="btn" id="pk-unlisted">+ Catat Barang Temuan</button>
+      <button class="btn" data-modal-close>Tutup</button>
+    `
+  });
+
+  const locSelect = document.getElementById("pk-loc");
+  const listEl = document.getElementById("pk-list");
+  const searchEl = document.getElementById("pk-search");
+  const gudangEl = document.getElementById("pk-gudang");
+
+  const summariesByKey = new Map(summarizeByItem(state.activeEntries).map((s) => [s.masterKey, s]));
+
+  const renderLocations = () => {
+    const locs = uniqueSortedValues(
+      state.masterItems
+        .filter((m) => !pickGudang || String(m.gudang || "").trim().toLowerCase() === pickGudang.toLowerCase())
+        .map((m) => m.location)
+    );
+    if (pickLoc && !locs.some((l) => l.toLowerCase() === pickLoc.toLowerCase())) pickLoc = "";
+    locSelect.innerHTML =
+      `<option value="">Semua Location</option>` +
+      locs.map((l) => `<option value="${esc(l)}" ${pickLoc.toLowerCase() === l.toLowerCase() ? "selected" : ""}>${esc(l)}</option>`).join("");
+  };
+
+  const renderList = () => {
+    const matches = state.masterItems.filter((m) => {
+      if (pickGudang && String(m.gudang || "").trim().toLowerCase() !== pickGudang.toLowerCase()) return false;
+      if (pickLoc && String(m.location || "").trim().toLowerCase() !== pickLoc.toLowerCase()) return false;
+      return matchesWildcardQuery(pickSearch, m.itemCode, m.description, m.gudang, m.location);
+    });
+    if (matches.length === 0) {
+      listEl.innerHTML = `<div class="empty-state" style="padding:24px;"><strong>Tidak ditemukan</strong><span>Coba ubah kata kunci atau catat sebagai Barang Temuan.</span></div>`;
+      return;
+    }
+    listEl.innerHTML = matches
+      .slice(0, 80)
+      .map((m) => {
+        const sum = summariesByKey.get(m.id);
+        return `
+          <button type="button" class="picker-item ${sum ? "counted" : ""}" data-pk-id="${esc(m.id)}">
+            <div>
+              <div class="mono" style="font-weight:700;color:var(--primary);">${esc(m.itemCode)}</div>
+              <div style="font-weight:600;font-size:13px;">${esc(m.description)}</div>
+              <div class="helper-text">${esc([m.gudang || "-", m.location || "-"].join(" • "))}</div>
+            </div>
+            <div style="text-align:right;white-space:nowrap;">
+              <div style="font-size:12px;">Sistem: <strong class="mono">${formatQty(m.qty)} ${esc(m.um || "Pcs")}</strong></div>
+              ${
+                sum
+                  ? `<span class="badge badge-success">${sum.lineCount}x • Total ${formatQty(sum.totalActualQty)}</span>`
+                  : `<span class="badge badge-neutral">Belum dihitung</span>`
+              }
+            </div>
+          </button>
+        `;
+      })
+      .join("");
+
+    listEl.querySelectorAll("[data-pk-id]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const item = state.masterItems.find((x) => x.id === btn.dataset.pkId);
+        if (item) openCountInputForMaster(item);
+      });
+    });
+  };
+
+  renderLocations();
+  renderList();
+  searchEl?.focus();
+
+  searchEl?.addEventListener("input", (e) => {
+    pickSearch = e.target.value;
+    renderList();
+  });
+  gudangEl?.addEventListener("change", (e) => {
+    pickGudang = e.target.value;
+    renderLocations();
+    renderList();
+  });
+  locSelect?.addEventListener("change", (e) => {
+    pickLoc = e.target.value;
+    renderList();
+  });
+  document.getElementById("pk-unlisted")?.addEventListener("click", () => {
+    openUnlistedItemModal(pickSearch.replace(/\*/g, "").trim());
+  });
+}
+
+function openUnlistedItemModal(prefillCode = "") {
+  const session = getActiveSession();
+  if (!canEditSession(session)) return;
+
+  const umChoices = ["Pcs", "Dus", "Box", "Pack", "RL", "Kg", "Liter", "Meter"];
+  const prefillGudang = state.entryGudang || session.warehouse || "";
+  const prefillLoc = state.entryLocation || "";
+
+  openModal({
+    title: "Catat Barang Temuan (Tidak di Master)",
+    bodyHtml: `
+      <div class="hint-box">
+        Gunakan fitur ini untuk barang fisik yang belum ada di Master Data. Sistem menyimpan otomatis dengan status <strong>TEMUAN</strong> dan <code>Qty Sistem = 0</code>.
+      </div>
+      <div class="field">
+        <label>Kode / Barcode (Opsional — otomatis TMN-... jika kosong)</label>
+        <input class="input mono" id="ul-code" maxlength="64" value="${esc(prefillCode)}" placeholder="Scan barcode atau kosongkan…" />
+      </div>
+      <div class="field">
+        <label>Deskripsi / Nama Barang *</label>
+        <input class="input" id="ul-desc" maxlength="160" placeholder="Contoh: Baut M8 Stainless (tanpa label)" />
+      </div>
+      <div class="field">
+        <label>Satuan (U/M)</label>
+        <input class="input" id="ul-um" maxlength="24" value="Pcs" />
+        <div class="chip-row" style="margin-top:4px;">
+          ${umChoices.map((u) => `<button type="button" class="chip-btn" data-ul-um="${u}">${u}</button>`).join("")}
+        </div>
+      </div>
+      <div class="field-row">
+        <div class="field">
+          <label>Gudang</label>
+          <input class="input" id="ul-gudang" maxlength="80" value="${esc(prefillGudang)}" />
+        </div>
+        <div class="field">
+          <label>Location / Rak</label>
+          <input class="input" id="ul-loc" maxlength="60" value="${esc(prefillLoc)}" />
+        </div>
+      </div>
+      <div class="field-row">
+        <div class="field">
+          <label>Qty Aktual (boleh desimal) *</label>
+          <input class="input mono" id="ul-qty" inputmode="decimal" value="1" />
+        </div>
+        <div class="field">
+          <label>Catatan (Opsional)</label>
+          <input class="input" id="ul-note" maxlength="240" placeholder="Kondisi / posisi ditemukan…" />
+        </div>
+      </div>
+    `,
+    footerHtml: `
+      <button class="btn" data-modal-close>Batal</button>
+      <button class="btn btn-primary" id="ul-save">Simpan Temuan</button>
+    `
+  });
+
+  document.getElementById("ul-desc")?.focus();
+  modalRoot.querySelectorAll("[data-ul-um]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.getElementById("ul-um").value = btn.dataset.ulUm;
+    });
+  });
+
+  document.getElementById("ul-save")?.addEventListener("click", async () => {
+    const qtyVal = parseInputQty(document.getElementById("ul-qty").value);
+    if (qtyVal === null) {
+      toast("Qty Aktual tidak valid.", "error");
+      return;
+    }
+    const btn = document.getElementById("ul-save");
+    btn.disabled = true;
+    try {
+      const res = await addUnlistedEntry(
+        state.workspaceId,
+        session.id,
+        {
+          itemCode: document.getElementById("ul-code").value,
+          description: document.getElementById("ul-desc").value,
+          um: document.getElementById("ul-um").value,
+          gudang: document.getElementById("ul-gudang").value,
+          location: document.getElementById("ul-loc").value,
+          actualQty: qtyVal,
+          note: document.getElementById("ul-note").value
+        },
+        state.activeEntries
+      );
+      closeModal();
+      toast(`Barang temuan tersimpan: ${res.itemCode} (${formatQty(qtyVal)}).`, "success");
+    } catch (err) {
+      toast(err.message || "Gagal menyimpan barang temuan.", "error");
+      btn.disabled = false;
+    }
+  });
+}
+
+function openUnknownBarcodeModal(code) {
+  openModal({
+    title: "Kode Tidak Ditemukan di Master",
+    bodyHtml: `
+      <div class="auth-meta">
+        <div>Kode discan / diinput: <strong class="mono">${esc(code)}</strong></div>
+        <div class="helper-text" style="margin-top:4px;">Barang ini belum terdaftar pada Master Data. Pilih tindakan selanjutnya:</div>
+      </div>
+    `,
+    footerHtml: `
+      <button class="btn" data-modal-close>Batal</button>
+      <button class="btn" id="unk-master">Tambah ke Master</button>
+      <button class="btn btn-primary" id="unk-unlisted">Catat Temuan</button>
+    `
+  });
+  document.getElementById("unk-unlisted")?.addEventListener("click", () => openUnlistedItemModal(code));
+  document.getElementById("unk-master")?.addEventListener("click", () => openMasterFormModal(null, code));
+}
+
+function openDisambiguationModal(code, matches, onSelect) {
+  openModal({
+    title: `Pilih Lokasi untuk "${code}"`,
+    bodyHtml: `
+      <div class="hint-box">Ditemukan <strong>${matches.length}</strong> barang dengan Item Code yang sama di gudang/lokasi berbeda. Pilih lokasi fisik yang sedang dihitung:</div>
+      <div class="picker-list">
+        ${matches
+          .map(
+            (m) => `
+            <button type="button" class="picker-item" data-dis-id="${esc(m.id)}">
+              <div>
+                <div style="font-weight:700;">${esc(m.gudang || "(Tanpa Gudang)")} • ${esc(m.location || "(Tanpa Lokasi)")}</div>
+                <div class="helper-text">${esc(m.description)}</div>
+              </div>
+              <div class="mono" style="font-weight:700;">${formatQty(m.qty)} ${esc(m.um || "Pcs")}</div>
+            </button>
+          `
+          )
+          .join("")}
+      </div>
+    `,
+    footerHtml: `<button class="btn" data-modal-close>Batal</button>`
+  });
+  modalRoot.querySelectorAll("[data-dis-id]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const m = matches.find((x) => x.id === btn.dataset.disId);
+      if (m) onSelect(m);
+    });
+  });
+}
+
+function openScannerModal() {
+  const session = getActiveSession();
+  if (!canEditSession(session)) return;
+
+  const hasCameraApi = Boolean(navigator.mediaDevices?.getUserMedia);
+  const hasBarcodeDetector = "BarcodeDetector" in window;
+
+  openModal({
+    title: "Scan Barcode / Input Kode",
+    bodyHtml: `
+      <div class="hint-box">
+        Arahkan kursor ke kolom di bawah lalu gunakan <strong>scanner USB/Bluetooth</strong> atau ketik Item Code lalu tekan <strong>Enter</strong>.
+      </div>
+      <div class="field">
+        <label>Kode Barcode / Item Code</label>
+        <div class="toolbar">
+          <input class="input mono" id="sc-input" style="flex:1;font-size:15px;" placeholder="Scan atau ketik kode lalu Enter…" autocomplete="off" />
+          <button type="button" class="btn btn-primary" id="sc-submit">Cari</button>
+        </div>
+      </div>
+      <label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer;">
+        <input type="checkbox" id="sc-quick" />
+        <span><strong>Mode Scan Cepat</strong> — otomatis tambah <code>+1</code> sebagai baris baru saat kode cocok</span>
+      </label>
+      <div id="sc-status" class="helper-text"></div>
+      ${
+        hasCameraApi
+          ? `
+            <div style="border-top:1px solid var(--border);padding-top:10px;display:flex;flex-direction:column;gap:8px;">
+              <div class="toolbar">
+                <button type="button" class="btn btn-sm" id="sc-cam-btn">Aktifkan Kamera</button>
+                <span class="helper-text">${hasBarcodeDetector ? "Deteksi barcode kamera didukung di browser ini." : "Browser ini belum mendukung BarcodeDetector; gunakan scanner USB/ketik manual."}</span>
+              </div>
+              <video id="sc-video" class="scanner-video" style="display:none;" playsinline muted></video>
+            </div>
+          `
+          : ""
+      }
+    `,
+    footerHtml: `
+      <button class="btn" id="sc-unlisted">+ Barang Temuan</button>
+      <button class="btn" data-modal-close>Tutup</button>
+    `
+  });
+
+  const inputEl = document.getElementById("sc-input");
+  const quickEl = document.getElementById("sc-quick");
+  const statusEl = document.getElementById("sc-status");
+  inputEl?.focus();
+
+  const handleMatchItem = async (item) => {
+    if (quickEl?.checked) {
+      statusEl.textContent = `Menyimpan +1 untuk ${item.itemCode}…`;
+      try {
+        await addMasterEntry(state.workspaceId, session.id, item, 1, "Scan cepat web", state.activeEntries);
+        toast(`+1 baris baru: ${item.itemCode} (${item.location || "-"})`, "success");
+        statusEl.textContent = `Tersimpan: ${item.itemCode} (+1). Siap scan berikutnya.`;
+        inputEl.value = "";
+        inputEl.focus();
+      } catch (err) {
+        toast(err.message || "Gagal menyimpan scan cepat.", "error");
+        statusEl.textContent = err.message || "Gagal menyimpan.";
+      }
+    } else {
+      stopCameraScanner();
+      openCountInputForMaster(item);
+    }
+  };
+
+  const processCode = async (rawCode) => {
+    const code = String(rawCode || "").trim();
+    if (!code) return;
+    const norm = code.toLowerCase();
+    const matches = state.masterItems.filter((m) => String(m.itemCode || "").trim().toLowerCase() === norm);
+    if (matches.length === 0) {
+      stopCameraScanner();
+      openUnknownBarcodeModal(code);
+      return;
+    }
+    if (matches.length === 1) {
+      await handleMatchItem(matches[0]);
+      return;
+    }
+    // Check if current session filter narrows to exactly 1 match
+    if (state.entryGudang || state.entryLocation) {
+      const narrowed = matches.filter((m) => {
+        if (state.entryGudang && String(m.gudang || "").trim().toLowerCase() !== state.entryGudang.toLowerCase()) return false;
+        if (state.entryLocation && String(m.location || "").trim().toLowerCase() !== state.entryLocation.toLowerCase()) return false;
+        return true;
+      });
+      if (narrowed.length === 1) {
+        await handleMatchItem(narrowed[0]);
+        return;
+      }
+    }
+    stopCameraScanner();
+    openDisambiguationModal(code, matches, handleMatchItem);
+  };
+
+  document.getElementById("sc-submit")?.addEventListener("click", () => processCode(inputEl.value));
+  inputEl?.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      processCode(inputEl.value);
+    }
+  });
+  document.getElementById("sc-unlisted")?.addEventListener("click", () => {
+    openUnlistedItemModal(inputEl.value.trim());
+  });
+
+  const camBtn = document.getElementById("sc-cam-btn");
+  const videoEl = document.getElementById("sc-video");
+  camBtn?.addEventListener("click", async () => {
+    if (activeCameraStream) {
+      stopCameraScanner();
+      if (videoEl) {
+        videoEl.srcObject = null;
+        videoEl.style.display = "none";
+      }
+      camBtn.textContent = "Aktifkan Kamera";
+      return;
+    }
+    if (!hasBarcodeDetector) {
+      toast("Browser ini tidak mendukung BarcodeDetector otomatis. Gunakan scanner USB atau ketik manual.", "warning");
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
+      activeCameraStream = stream;
+      activeScanLoop = true;
+      videoEl.srcObject = stream;
+      videoEl.style.display = "block";
+      await videoEl.play();
+      camBtn.textContent = "Matikan Kamera";
+
+      const detector = new window.BarcodeDetector({
+        formats: ["code_128", "code_39", "ean_13", "ean_8", "qr_code", "upc_a", "upc_e"]
+      });
+      let lastScanned = "";
+      let lastAt = 0;
+
+      const tick = async () => {
+        if (!activeScanLoop || !videoEl || !activeCameraStream) return;
+        try {
+          const barcodes = await detector.detect(videoEl);
+          if (barcodes.length > 0 && barcodes[0].rawValue) {
+            const val = barcodes[0].rawValue.trim();
+            const now = Date.now();
+            if (val && (val !== lastScanned || now - lastAt > 1800)) {
+              lastScanned = val;
+              lastAt = now;
+              inputEl.value = val;
+              await processCode(val);
+            }
+          }
+        } catch {
+          // ignore transient detect errors
+        }
+        if (activeScanLoop) setTimeout(tick, 320);
+      };
+      tick();
+    } catch (err) {
+      toast(`Kamera tidak dapat diakses: ${err.message}`, "error");
+    }
+  });
+}
+
+function openBarcodeLabelModal(item) {
+  let showDetails = true;
+  openModal({
+    title: "Label Barcode Code 128",
+    bodyHtml: `
+      <div id="bl-preview">${buildLabelCardHtml(item, { showDetails })}</div>
+      <label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer;">
+        <input type="checkbox" id="bl-details" checked />
+        <span>Tampilkan deskripsi, U/M, gudang &amp; lokasi di label</span>
+      </label>
+    `,
+    footerHtml: `
+      <button class="btn" id="bl-svg-btn">Unduh SVG</button>
+      <button class="btn btn-primary" id="bl-print-btn">Cetak Label</button>
+      <button class="btn" data-modal-close>Tutup</button>
+    `
+  });
+
+  document.getElementById("bl-details")?.addEventListener("change", (e) => {
+    showDetails = e.target.checked;
+    document.getElementById("bl-preview").innerHTML = buildLabelCardHtml(item, { showDetails });
+  });
+  document.getElementById("bl-svg-btn")?.addEventListener("click", () => {
+    try {
+      downloadBarcodeSvg(item, { showDetails });
+      toast("File SVG barcode diunduh.", "success");
+    } catch (err) {
+      toast(err.message || "Gagal mengunduh SVG.", "error");
+    }
+  });
+  document.getElementById("bl-print-btn")?.addEventListener("click", () => {
+    try {
+      openPrintLabelsWindow([item], { showDetails, title: `Label ${item.itemCode}` });
+    } catch (err) {
+      toast(err.message || "Gagal membuka jendela cetak.", "error");
+    }
+  });
+}
+
+function openWorkspaceTitleModal() {
+  openModal({
+    title: "Ubah Nama Workspace",
+    bodyHtml: `
+      <div class="field">
+        <label>Nama Workspace / Gudang Utama *</label>
+        <input class="input" id="ws-title" maxlength="100" value="${esc(state.workspaceTitle)}" />
+      </div>
+      <div class="helper-text">Nama ini tampil di seluruh perangkat Android dan Web Admin yang terhubung.</div>
+    `,
+    footerHtml: `
+      <button class="btn" data-modal-close>Batal</button>
+      <button class="btn btn-primary" id="ws-save">Simpan Nama</button>
+    `
+  });
+  document.getElementById("ws-title")?.focus();
+  document.getElementById("ws-save")?.addEventListener("click", async () => {
+    const btn = document.getElementById("ws-save");
+    btn.disabled = true;
+    try {
+      const updated = await updateWorkspaceTitle(state.workspaceId, document.getElementById("ws-title").value);
+      state.workspaceTitle = updated;
+      closeModal();
+      toast("Nama workspace berhasil diperbarui.", "success");
+      render();
+    } catch (err) {
+      toast(err.message || "Gagal memperbarui nama workspace.", "error");
+      btn.disabled = false;
+    }
+  });
+}
+
+function openMasterFormModal(existing = null, prefillCode = "") {
   openModal({
     title: existing ? "Edit Master Barang" : "Tambah Master Barang",
     bodyHtml: `
       <div class="field-row">
         <div class="field">
           <label>Item Code *</label>
-          <input class="input mono" id="m-code" maxlength="64" value="${esc(existing?.itemCode || "")}" />
+          <input class="input mono" id="m-code" maxlength="64" value="${esc(existing?.itemCode || prefillCode || "")}" />
         </div>
         <div class="field">
           <label>Satuan (U/M)</label>
@@ -430,17 +1233,29 @@ function openMasterFormModal(existing = null) {
       toast("Qty Sistem tidak valid.", "error");
       return;
     }
+    const itemCode = document.getElementById("m-code").value.trim();
+    const gudang = document.getElementById("m-gudang").value.trim();
+    const location = document.getElementById("m-loc").value.trim();
+    const key = masterItemKey(itemCode, gudang, location);
+    const duplicate = state.masterItems.find(
+      (m) => m.id !== existing?.id && masterItemKey(m.itemCode, m.gudang, m.location) === key
+    );
+    if (duplicate) {
+      toast("Duplikat: kombinasi Item Code, Gudang, dan Location sudah ada di Master Data.", "error");
+      return;
+    }
+
     const btn = document.getElementById("m-save");
     btn.disabled = true;
     try {
       await saveMasterItem(
         state.workspaceId,
         {
-          itemCode: document.getElementById("m-code").value,
+          itemCode,
           description: document.getElementById("m-desc").value,
           um: document.getElementById("m-um").value,
-          gudang: document.getElementById("m-gudang").value,
-          location: document.getElementById("m-loc").value,
+          gudang,
+          location,
           qty: qtyVal
         },
         existing?.id || null
@@ -588,7 +1403,7 @@ function openMemberFormModal(existing = null) {
 // --- Event Delegation ---
 
 document.addEventListener("click", async (e) => {
-  const target = e.target.closest("button, [data-modal-backdrop]");
+  const target = e.target.closest("button, [data-pick-master], [data-modal-backdrop]");
   if (!target) return;
 
   if (target.hasAttribute("data-modal-backdrop") && e.target === target) {
@@ -597,6 +1412,12 @@ document.addEventListener("click", async (e) => {
   }
   if (target.hasAttribute("data-modal-close")) {
     closeModal();
+    return;
+  }
+
+  if (target.dataset.pickMaster) {
+    const item = state.masterItems.find((x) => x.id === target.dataset.pickMaster);
+    if (item) openCountInputForMaster(item);
     return;
   }
 
@@ -650,6 +1471,84 @@ document.addEventListener("click", async (e) => {
         state.activeEntries = [];
         render();
         break;
+      case "sync-now":
+        startWorkspaceStreams();
+        if (state.selectedSessionId) attachEntryListener(state.selectedSessionId);
+        toast("Sinkronisasi ulang dijalankan.", "success");
+        break;
+      case "edit-workspace-title":
+        openWorkspaceTitleModal();
+        break;
+      case "add-session":
+        openSessionFormModal(null);
+        break;
+      case "edit-session": {
+        const s = state.sessions.find((x) => x.id === target.dataset.id);
+        if (s) openSessionFormModal(s);
+        break;
+      }
+      case "open-scanner":
+        openScannerModal();
+        break;
+      case "open-master-picker":
+        openMasterPickerModal();
+        break;
+      case "open-unlisted-item":
+        openUnlistedItemModal("");
+        break;
+      case "entry-minus":
+      case "entry-plus": {
+        const session = getActiveSession();
+        if (!canEditSession(session)) return;
+        const entry = state.activeEntries.find((x) => x.id === target.dataset.id);
+        if (!entry) return;
+        const delta = action === "entry-plus" ? 1 : -1;
+        const nextQty = clampQty(Number(entry.actualQty || 0) + delta);
+        await updateOpnameEntry(state.workspaceId, session.id, entry, nextQty, entry.note, state.activeEntries);
+        break;
+      }
+      case "edit-entry": {
+        const session = getActiveSession();
+        if (!canEditSession(session)) return;
+        const entry = state.activeEntries.find((x) => x.id === target.dataset.id);
+        if (!entry) return;
+        openCountInputModal({
+          title: "Edit Baris Hitungan",
+          itemCode: entry.itemCode,
+          description: entry.description,
+          um: entry.um || "Pcs",
+          location: entry.location || "",
+          gudang: entry.gudang || "",
+          systemQty: entry.unlisted ? 0 : entry.systemQty,
+          initialActual: formatQty(entry.actualQty),
+          initialNote: entry.note || "",
+          isNewLine: false,
+          isUnlisted: Boolean(entry.unlisted),
+          confirmLabel: "Simpan Perubahan",
+          onConfirm: async (qtyVal, note) => {
+            await updateOpnameEntry(state.workspaceId, session.id, entry, qtyVal, note, state.activeEntries);
+            toast(`Baris ${entry.itemCode} diperbarui (${formatQty(qtyVal)}).`, "success");
+          }
+        });
+        break;
+      }
+      case "delete-entry": {
+        const session = getActiveSession();
+        if (!canEditSession(session)) return;
+        const entry = state.activeEntries.find((x) => x.id === target.dataset.id);
+        if (!entry) return;
+        openConfirmModal({
+          title: "Hapus Baris Hitungan?",
+          message: `Hapus baris "${entry.description}" (${entry.itemCode}, Aktual ${formatQty(entry.actualQty)} ${entry.um || "Pcs"}) dari sesi ini?`,
+          confirmLabel: "Hapus Baris",
+          danger: true,
+          onConfirm: async () => {
+            await deleteOpnameEntry(state.workspaceId, session.id, entry.id, state.activeEntries);
+            toast("Baris hitungan dihapus.", "success");
+          }
+        });
+        break;
+      }
       case "reset-entry-filters":
         state.entrySearch = "";
         state.entryGudang = "";
@@ -673,9 +1572,21 @@ document.addEventListener("click", async (e) => {
         render();
         break;
       case "export-active-session": {
-        const s = state.sessions.find((x) => x.id === state.selectedSessionId);
+        const s = getActiveSession();
         if (!s) return;
         const fname = exportSessionExcel(s, state.activeEntries);
+        toast(`Excel diunduh: ${fname}`, "success");
+        break;
+      }
+      case "export-session-by-id": {
+        const s = state.sessions.find((x) => x.id === target.dataset.id);
+        if (!s) return;
+        toast(`Menyiapkan Excel "${s.title}"…`);
+        const entries =
+          s.id === state.selectedSessionId
+            ? state.activeEntries
+            : await fetchEntriesForSession(state.workspaceId, s.id);
+        const fname = exportSessionExcel(s, entries);
         toast(`Excel diunduh: ${fname}`, "success");
         break;
       }
@@ -697,6 +1608,22 @@ document.addEventListener("click", async (e) => {
       case "export-master": {
         const fname = exportMasterDataExcel(state.masterItems);
         toast(`Master Data diunduh: ${fname}`, "success");
+        break;
+      }
+      case "label-master": {
+        const m = state.masterItems.find((x) => x.id === target.dataset.id);
+        if (m) openBarcodeLabelModal(m);
+        break;
+      }
+      case "print-filtered-labels": {
+        const items = getFilteredMasterItems();
+        if (items.length === 0) return;
+        openPrintLabelsWindow(items, { showDetails: true, title: `Label Barcode (${items.length} item filter)` });
+        break;
+      }
+      case "print-all-labels": {
+        if (state.masterItems.length === 0) return;
+        openPrintLabelsWindow(state.masterItems, { showDetails: true, title: `Semua Label Barcode (${state.masterItems.length})` });
         break;
       }
       case "finish-session": {

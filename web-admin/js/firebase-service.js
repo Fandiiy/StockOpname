@@ -26,7 +26,16 @@ import {
   orderBy
 } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-firestore.js";
 import { DEFAULT_FIREBASE_META } from "../firebase-config.js";
-import { clampQty, isValidEmail, masterItemKey } from "./utils.js";
+import {
+  clampQty,
+  computeSessionCounts,
+  computeVariance,
+  generateUnlistedItemCode,
+  isValidEmail,
+  masterItemKey,
+  todayIsoDate,
+  unlistedMasterItemId
+} from "./utils.js";
 
 const CONFIG_STORAGE_KEY = "stokopname_firebase_web_config";
 const MAX_BATCH_OPS = 400;
@@ -270,7 +279,208 @@ export async function fetchEntriesForSession(workspaceId, sessionId) {
   return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
 }
 
+// --- Workspace Config ---
+
+export async function updateWorkspaceTitle(workspaceId, newTitle) {
+  const cleanTitle = String(newTitle || "").trim().slice(0, 100);
+  if (!cleanTitle) throw new Error("Nama workspace wajib diisi.");
+  await setDoc(doc(db, "app_config", "primary_workspace"), {
+    workspaceId,
+    workspaceTitle: cleanTitle,
+    updatedAt: serverTimestamp()
+  });
+  return cleanTitle;
+}
+
 // --- Session Actions (matching firestore.rules 1:1) ---
+
+function sanitizeSessionDraft(draft) {
+  const dateRaw = String(draft.sessionDate || todayIsoDate()).trim();
+  const sessionDate = /^\d{4}-\d{2}-\d{2}$/.test(dateRaw) ? dateRaw : todayIsoDate();
+  const title = String(draft.title || "").trim().slice(0, 100);
+  const warehouse = String(draft.warehouse || "").trim().slice(0, 80);
+  const picCounter = String(draft.picCounter || "").trim().slice(0, 80);
+  const picChecker = String(draft.picChecker || "").trim().slice(0, 80);
+  const notes = String(draft.notes || "").trim().slice(0, 400);
+
+  if (!title) throw new Error("Judul sesi opname wajib diisi.");
+  if (!picCounter) throw new Error("Nama PIC Counter wajib diisi.");
+  if (!picChecker) throw new Error("Nama PIC Checker wajib diisi.");
+  return { sessionDate, title, warehouse, picCounter, picChecker, notes };
+}
+
+export async function createOpnameSession(workspaceId, currentUser, draft) {
+  const clean = sanitizeSessionDraft(draft);
+  const email = String(currentUser?.email || "").trim().toLowerCase();
+  if (!email) throw new Error("Email pengguna tidak valid.");
+
+  const sessionId = buildSafeId("se");
+  const ref = doc(db, "users", workspaceId, "opname_sessions", sessionId);
+  await setDoc(ref, {
+    ...clean,
+    status: "DRAFT",
+    totalItems: 0,
+    matchedItems: 0,
+    varianceItems: 0,
+    createdByRole: "ADMIN",
+    createdByEmail: email,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp()
+  });
+  return sessionId;
+}
+
+export async function updateOpnameSession(workspaceId, sessionId, draft) {
+  const clean = sanitizeSessionDraft(draft);
+  await updateDoc(doc(db, "users", workspaceId, "opname_sessions", sessionId), {
+    ...clean,
+    updatedAt: serverTimestamp()
+  });
+}
+
+export async function addMasterEntry(workspaceId, sessionId, masterItem, actualQty, note, currentEntries = []) {
+  const systemQty = clampQty(masterItem.qty);
+  const clampedActual = clampQty(actualQty);
+  const variance = computeVariance(clampedActual, systemQty);
+  const entryId = buildSafeId("en");
+  const cleanNote = String(note || "").trim().slice(0, 240);
+
+  const entryPayload = {
+    masterItemId: String(masterItem.id || "").trim(),
+    itemCode: String(masterItem.itemCode || "").trim().slice(0, 64),
+    description: String(masterItem.description || "").trim().slice(0, 160),
+    um: String(masterItem.um || "Pcs").trim().slice(0, 24) || "Pcs",
+    location: String(masterItem.location || "").trim().slice(0, 60),
+    gudang: String(masterItem.gudang || "").trim().slice(0, 80),
+    systemQty,
+    actualQty: clampedActual,
+    variance,
+    note: cleanNote
+  };
+
+  if (!entryPayload.masterItemId || !entryPayload.itemCode || !entryPayload.description) {
+    throw new Error("Data master barang tidak lengkap.");
+  }
+
+  const now = new Date();
+  const nextEntries = [
+    ...currentEntries,
+    { ...entryPayload, id: entryId, countedAt: now, updatedAt: now }
+  ];
+  const counts = computeSessionCounts(nextEntries);
+
+  const batch = writeBatch(db);
+  batch.set(doc(db, "users", workspaceId, "opname_sessions", sessionId, "entries", entryId), {
+    ...entryPayload,
+    countedAt: serverTimestamp(),
+    updatedAt: serverTimestamp()
+  });
+  batch.update(doc(db, "users", workspaceId, "opname_sessions", sessionId), {
+    totalItems: counts.totalItems,
+    matchedItems: counts.matchedItems,
+    varianceItems: counts.varianceItems,
+    updatedAt: serverTimestamp()
+  });
+  await batch.commit();
+  return entryId;
+}
+
+export async function addUnlistedEntry(workspaceId, sessionId, draft, currentEntries = []) {
+  const description = String(draft.description || "").trim().slice(0, 160);
+  if (!description) throw new Error("Deskripsi barang temuan wajib diisi.");
+
+  const rawCode = String(draft.itemCode || "").trim();
+  const itemCode = (rawCode || generateUnlistedItemCode(description)).slice(0, 64);
+  const um = String(draft.um || "Pcs").trim().slice(0, 24) || "Pcs";
+  const gudang = String(draft.gudang || "").trim().slice(0, 80);
+  const location = String(draft.location || "").trim().slice(0, 60);
+  const actualQty = clampQty(draft.actualQty);
+  const note = String(draft.note || "").trim().slice(0, 240);
+
+  const masterItemId = await unlistedMasterItemId(itemCode, gudang, location);
+  const entryId = buildSafeId("en");
+
+  const entryPayload = {
+    masterItemId,
+    itemCode,
+    description,
+    um,
+    location,
+    gudang,
+    systemQty: 0,
+    actualQty,
+    variance: computeVariance(actualQty, 0),
+    note,
+    unlisted: true
+  };
+
+  const now = new Date();
+  const nextEntries = [
+    ...currentEntries,
+    { ...entryPayload, id: entryId, countedAt: now, updatedAt: now }
+  ];
+  const counts = computeSessionCounts(nextEntries);
+
+  const batch = writeBatch(db);
+  batch.set(doc(db, "users", workspaceId, "opname_sessions", sessionId, "entries", entryId), {
+    ...entryPayload,
+    countedAt: serverTimestamp(),
+    updatedAt: serverTimestamp()
+  });
+  batch.update(doc(db, "users", workspaceId, "opname_sessions", sessionId), {
+    totalItems: counts.totalItems,
+    matchedItems: counts.matchedItems,
+    varianceItems: counts.varianceItems,
+    updatedAt: serverTimestamp()
+  });
+  await batch.commit();
+  return { entryId, itemCode };
+}
+
+export async function updateOpnameEntry(workspaceId, sessionId, entry, newActualQty, newNote, currentEntries = []) {
+  const clampedActual = clampQty(newActualQty);
+  const sysQty = entry.unlisted ? 0 : clampQty(entry.systemQty);
+  const variance = computeVariance(clampedActual, sysQty);
+  const cleanNote = String(newNote ?? entry.note ?? "").trim().slice(0, 240);
+
+  const now = new Date();
+  const nextEntries = currentEntries.map((e) =>
+    e.id === entry.id
+      ? { ...e, actualQty: clampedActual, variance, note: cleanNote, updatedAt: now }
+      : e
+  );
+  const counts = computeSessionCounts(nextEntries);
+
+  const batch = writeBatch(db);
+  batch.update(doc(db, "users", workspaceId, "opname_sessions", sessionId, "entries", entry.id), {
+    actualQty: clampedActual,
+    variance,
+    note: cleanNote,
+    updatedAt: serverTimestamp()
+  });
+  batch.update(doc(db, "users", workspaceId, "opname_sessions", sessionId), {
+    totalItems: counts.totalItems,
+    matchedItems: counts.matchedItems,
+    varianceItems: counts.varianceItems,
+    updatedAt: serverTimestamp()
+  });
+  await batch.commit();
+}
+
+export async function deleteOpnameEntry(workspaceId, sessionId, entryId, currentEntries = []) {
+  const nextEntries = currentEntries.filter((e) => e.id !== entryId);
+  const counts = computeSessionCounts(nextEntries);
+
+  const batch = writeBatch(db);
+  batch.delete(doc(db, "users", workspaceId, "opname_sessions", sessionId, "entries", entryId));
+  batch.update(doc(db, "users", workspaceId, "opname_sessions", sessionId), {
+    totalItems: counts.totalItems,
+    matchedItems: counts.matchedItems,
+    varianceItems: counts.varianceItems,
+    updatedAt: serverTimestamp()
+  });
+  await batch.commit();
+}
 
 export async function finishSession(workspaceId, sessionId) {
   await updateDoc(doc(db, "users", workspaceId, "opname_sessions", sessionId), {

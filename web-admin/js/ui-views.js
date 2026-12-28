@@ -106,18 +106,25 @@ export function renderAppShell(state, bodyHtml) {
   const draftCount = state.sessions.filter((s) => s.status === "DRAFT").length;
   const tabMeta = {
     dashboard: {
-      title: "Dashboard Monitoring Live",
-      sub: "Pantau input opname dari perangkat Android secara real-time"
+      title: "Dashboard Monitoring & Opname",
+      sub: "Buat sesi, input/scan fisik, dan pantau input Android secara real-time"
     },
     master: {
       title: "Kelola Master Data",
-      sub: "Impor/ekspor Excel & kelola referensi barang gudang (mendukung desimal)"
+      sub: "Impor/ekspor Excel, cetak label barcode Code 128 & kelola barang gudang"
     },
     members: {
       title: "Kelola Akun Tim (Admin & PIC)",
       sub: "Atur akun Google yang dapat login di Web Admin & aplikasi Android"
+    },
+    reports: {
+      title: "Ekspor Laporan & Sinkronisasi",
+      sub: "Unduh laporan Excel per sesi/gabungan, cetak label massal & kelola workspace"
     }
-  }[state.activeTab];
+  }[state.activeTab] || {
+    title: "StokOpname Web Admin",
+    sub: ""
+  };
 
   const liveClass = state.isFromCache ? "live-pill offline" : "live-pill";
   const liveLabel = state.isFromCache
@@ -140,12 +147,16 @@ export function renderAppShell(state, bodyHtml) {
         </div>
         <nav class="nav-list" aria-label="Menu utama">
           <button class="nav-btn ${state.activeTab === "dashboard" ? "active" : ""}" data-tab="dashboard">
-            <span class="nav-btn-left">Dashboard Live</span>
+            <span class="nav-btn-left">Dashboard &amp; Sesi</span>
             <span class="nav-count">${draftCount} Draft</span>
           </button>
           <button class="nav-btn ${state.activeTab === "master" ? "active" : ""}" data-tab="master">
             <span class="nav-btn-left">Master Data</span>
             <span class="nav-count">${state.masterItems.length}</span>
+          </button>
+          <button class="nav-btn ${state.activeTab === "reports" ? "active" : ""}" data-tab="reports">
+            <span class="nav-btn-left">Ekspor &amp; Sinkron</span>
+            <span class="nav-count">${state.sessions.length}</span>
           </button>
           <button class="nav-btn ${state.activeTab === "members" ? "active" : ""}" data-tab="members">
             <span class="nav-btn-left">Akun Tim</span>
@@ -240,11 +251,14 @@ export function renderDashboardView(state) {
       <div class="card">
         <div class="card-header">
           <h3>Daftar Sesi Opname</h3>
-          ${
-            state.isDefaultAdmin && state.sessions.length > 0
-              ? `<button class="btn btn-sm btn-danger-outline" data-action="delete-all-sessions">Hapus Semua</button>`
-              : ""
-          }
+          <div class="toolbar">
+            <button class="btn btn-sm btn-primary" data-action="add-session">+ Buat Sesi</button>
+            ${
+              state.isDefaultAdmin && state.sessions.length > 0
+                ? `<button class="btn btn-sm btn-danger-outline" data-action="delete-all-sessions">Hapus Semua</button>`
+                : ""
+            }
+          </div>
         </div>
         <div class="card-body" style="padding-bottom:10px;border-bottom:1px solid var(--border);display:flex;flex-direction:column;gap:8px;">
           <input class="input" type="search" placeholder="Cari sesi (pakai *)…" value="${esc(state.sessionSearch)}" data-bind="sessionSearch" />
@@ -301,6 +315,7 @@ function renderSessionDetailCard(state, session, summaries, matchedCount, varian
   const isCreator =
     String(session.createdByEmail || "").trim().toLowerCase() ===
     String(state.user?.email || "").trim().toLowerCase();
+  const canEdit = isDraft && isCreator;
   const canReopen = !isDraft && isCreator;
 
   const availableGudang = uniqueSorted([
@@ -370,6 +385,7 @@ function renderSessionDetailCard(state, session, summaries, matchedCount, varian
           </div>
         </div>
         <div class="toolbar">
+          ${canEdit ? `<button class="btn btn-sm" data-action="edit-session" data-id="${esc(session.id)}">Edit Sesi</button>` : ""}
           <button class="btn btn-sm" data-action="export-active-session">Ekspor Excel (.xlsx)</button>
           ${
             isDraft
@@ -387,6 +403,26 @@ function renderSessionDetailCard(state, session, summaries, matchedCount, varian
       </div>
 
       <div class="card-body" style="border-bottom:1px solid var(--border);display:flex;flex-direction:column;gap:12px;">
+        ${
+          canEdit
+            ? `
+              <div class="toolbar" style="background:var(--primary-soft);border:1px solid var(--info-border);padding:10px 12px;border-radius:var(--radius-sm);justify-content:space-between;">
+                <span style="font-size:12px;font-weight:700;color:var(--primary);">Input Hitungan Fisik Langsung (Sesi Anda)</span>
+                <div class="toolbar">
+                  <button class="btn btn-sm btn-primary" data-action="open-scanner">Scan / Input Kode</button>
+                  <button class="btn btn-sm" data-action="open-master-picker">+ Pilih Master</button>
+                  <button class="btn btn-sm" data-action="open-unlisted-item">+ Barang Temuan</button>
+                </div>
+              </div>
+            `
+            : isDraft
+            ? `
+              <div class="hint-box">
+                Sesi DRAFT ini dibuat oleh <strong>${esc(session.createdByEmail || "-")}</strong>. Anda dapat memantau live, ekspor Excel, atau menutup sesi ini — penambahan/ubah baris hanya oleh pembuat sesi.
+              </div>
+            `
+            : ""
+        }
         <div class="kpi-grid" style="grid-template-columns:repeat(auto-fit,minmax(130px,1fr));">
           <div class="kpi-card" style="padding:12px;">
             <div class="kpi-label">Item Unik</div>
@@ -467,19 +503,19 @@ function renderSessionDetailCard(state, session, summaries, matchedCount, varian
           state.entriesLoading
             ? `<div class="empty-state"><div class="spinner"></div><span>Menghubungkan stream data real-time…</span></div>`
             : state.entryViewMode === "uncounted"
-            ? renderUncountedTable(uncountedMaster)
+            ? renderUncountedTable(uncountedMaster, canEdit)
             : state.entryViewMode === "summary"
             ? renderSummaryTable(filteredSummaries)
-            : renderEntriesTable(filteredEntries, lineIdx, state.flashEntryIds)
+            : renderEntriesTable(filteredEntries, lineIdx, state.flashEntryIds, canEdit)
         }
       </div>
     </div>
   `;
 }
 
-function renderEntriesTable(entries, lineIdx, flashIds) {
+function renderEntriesTable(entries, lineIdx, flashIds, canEdit = false) {
   if (entries.length === 0) {
-    return `<div class="empty-state"><strong>Belum ada baris input</strong><span>Data akan muncul otomatis begitu PIC menginput/scan barang di Android.</span></div>`;
+    return `<div class="empty-state"><strong>Belum ada baris input</strong><span>${canEdit ? "Klik Scan / Input Kode, Pilih Master, atau Barang Temuan untuk mulai menghitung." : "Data akan muncul otomatis begitu PIC menginput/scan barang di Android."}</span></div>`;
   }
   return `
     <table>
@@ -493,6 +529,7 @@ function renderEntriesTable(entries, lineIdx, flashIds) {
           <th class="num">Selisih</th>
           <th>Status</th>
           <th>Update</th>
+          ${canEdit ? `<th style="text-align:right;">Aksi</th>` : ""}
         </tr>
       </thead>
       <tbody>
@@ -519,10 +556,33 @@ function renderEntriesTable(entries, lineIdx, flashIds) {
                   <div class="helper-text">${esc(e.location || "-")}</div>
                 </td>
                 <td class="num">${e.unlisted ? "-" : formatQty(e.systemQty)} <span class="helper-text">${esc(e.um)}</span></td>
-                <td class="num" style="font-weight:700;">${formatQty(e.actualQty)} <span class="helper-text">${esc(e.um)}</span></td>
+                <td class="num" style="font-weight:700;white-space:nowrap;">
+                  ${
+                    canEdit
+                      ? `
+                        <div class="stepper-inline">
+                          <button class="btn btn-sm btn-icon" data-action="entry-minus" data-id="${esc(e.id)}" title="Kurangi 1">−</button>
+                          <span class="mono" style="min-width:34px;text-align:center;">${formatQty(e.actualQty)}</span>
+                          <button class="btn btn-sm btn-icon" data-action="entry-plus" data-id="${esc(e.id)}" title="Tambah 1">+</button>
+                        </div>
+                        <span class="helper-text" style="margin-left:3px;">${esc(e.um)}</span>
+                      `
+                      : `${formatQty(e.actualQty)} <span class="helper-text">${esc(e.um)}</span>`
+                  }
+                </td>
                 <td class="num">${e.unlisted ? "-" : formatSignedQty(e.variance)}</td>
                 <td>${varianceBadge(e.variance, e.unlisted)}</td>
                 <td class="helper-text">${esc(formatTime(e.updatedAt || e.countedAt))}</td>
+                ${
+                  canEdit
+                    ? `
+                      <td style="text-align:right;white-space:nowrap;">
+                        <button class="btn btn-sm" data-action="edit-entry" data-id="${esc(e.id)}">Edit</button>
+                        <button class="btn btn-sm btn-danger-outline" data-action="delete-entry" data-id="${esc(e.id)}">Hapus</button>
+                      </td>
+                    `
+                    : ""
+                }
               </tr>
             `;
           })
@@ -576,7 +636,7 @@ function renderSummaryTable(summaries) {
   `;
 }
 
-function renderUncountedTable(items) {
+function renderUncountedTable(items, canEdit = false) {
   if (items.length === 0) {
     return `<div class="empty-state"><strong>Semua item cocok telah dihitung</strong><span>Tidak ada barang belum dihitung pada filter ini.</span></div>`;
   }
@@ -589,6 +649,7 @@ function renderUncountedTable(items) {
           <th>Gudang</th>
           <th>Location</th>
           <th class="num">Qty Sistem</th>
+          ${canEdit ? `<th style="text-align:right;">Aksi</th>` : ""}
         </tr>
       </thead>
       <tbody>
@@ -596,12 +657,17 @@ function renderUncountedTable(items) {
           .slice(0, 200)
           .map(
             (m) => `
-            <tr>
+            <tr class="${canEdit ? "row-clickable" : ""}" ${canEdit ? `data-pick-master="${esc(m.id)}"` : ""}>
               <td class="mono" style="font-weight:700;color:var(--primary);">${esc(m.itemCode)}</td>
               <td>${esc(m.description)}</td>
               <td>${esc(m.gudang || "-")}</td>
               <td>${esc(m.location || "-")}</td>
               <td class="num">${formatQty(m.qty)} <span class="helper-text">${esc(m.um)}</span></td>
+              ${
+                canEdit
+                  ? `<td style="text-align:right;"><button class="btn btn-sm btn-primary" data-pick-master="${esc(m.id)}">Hitung</button></td>`
+                  : ""
+              }
             </tr>
           `
           )
@@ -641,6 +707,7 @@ export function renderMasterView(state) {
         <div class="toolbar">
           <button class="btn btn-sm" data-action="download-master-template">Template Excel</button>
           <button class="btn btn-sm" data-action="export-master" ${state.masterItems.length === 0 ? "disabled" : ""}>Ekspor Excel</button>
+          <button class="btn btn-sm" data-action="print-filtered-labels" ${filtered.length === 0 ? "disabled" : ""}>Cetak Label (${filtered.length})</button>
           <button class="btn btn-sm" data-action="open-import-master">Impor Excel / CSV</button>
           <button class="btn btn-sm btn-primary" data-action="add-master">+ Tambah Barang</button>
           ${
@@ -699,6 +766,7 @@ export function renderMasterView(state) {
                         <td>${esc(m.location || "-")}</td>
                         <td class="num">${formatQty(m.qty)}</td>
                         <td style="text-align:right;white-space:nowrap;">
+                          <button class="btn btn-sm" data-action="label-master" data-id="${esc(m.id)}">Label</button>
                           <button class="btn btn-sm" data-action="edit-master" data-id="${esc(m.id)}">Edit</button>
                           ${
                             state.isDefaultAdmin
@@ -807,6 +875,153 @@ export function renderMembersView(state) {
         }
       </div>
     </div>
+  `;
+}
+
+export function renderReportsSyncView(state) {
+  const draftCount = state.sessions.filter((s) => s.status === "DRAFT").length;
+  const doneCount = state.sessions.filter((s) => s.status === "SELESAI").length;
+  const syncLabel = state.isFromCache
+    ? "Menunggu Koneksi (Cache Lokal)"
+    : state.lastSyncAt
+    ? `Tersinkronisasi • ${formatDateTime(state.lastSyncAt)}`
+    : "Terhubung Real-Time";
+
+  return `
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h3>Status Sinkronisasi Cloud</h3>
+          <div class="helper-text">Workspace: <strong>${esc(state.workspaceTitle)}</strong> • Database: <span class="mono">${esc(state.configMeta.databaseId)}</span></div>
+        </div>
+        <div class="toolbar">
+          ${state.isDefaultAdmin ? `<button class="btn btn-sm" data-action="edit-workspace-title">Ubah Nama Workspace</button>` : ""}
+          <button class="btn btn-sm btn-primary" data-action="sync-now">Sinkronkan Ulang</button>
+        </div>
+      </div>
+      <div class="card-body">
+        <div class="kpi-grid" style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr));">
+          <div class="kpi-card ${state.isFromCache ? "warning" : "success"}">
+            <div class="kpi-label">Status Koneksi</div>
+            <div style="font-size:15px;font-weight:700;margin-top:4px;">${esc(syncLabel)}</div>
+            <div class="kpi-sub">Stream otomatis aktif</div>
+          </div>
+          <div class="kpi-card primary">
+            <div class="kpi-label">Total Sesi Opname</div>
+            <div class="kpi-value">${state.sessions.length}</div>
+            <div class="kpi-sub">${draftCount} Draft • ${doneCount} Selesai</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Master Barang</div>
+            <div class="kpi-value">${state.masterItems.length}</div>
+            <div class="kpi-sub">Siap dipakai &amp; dicetak label</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Akun Tim</div>
+            <div class="kpi-value">${state.members.length}</div>
+            <div class="kpi-sub">${state.members.filter((m) => m.role === "ADMIN").length} Admin • ${state.members.filter((m) => m.role === "PIC").length} PIC</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="report-grid">
+      <div class="card">
+        <div class="card-header"><h3>Laporan Excel Sesi Opname</h3></div>
+        <div class="card-body" style="display:flex;flex-direction:column;gap:8px;">
+          <p class="helper-text" style="margin:0;">Unduh laporan gabungan seluruh sesi (Detail Baris, Rekap Per Item, Barang Temuan) dalam satu file Excel.</p>
+          <button class="btn btn-primary" data-action="export-all-sessions" ${state.sessions.length === 0 ? "disabled" : ""}>Ekspor Semua Sesi (.xlsx)</button>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-header"><h3>Master Data &amp; Template</h3></div>
+        <div class="card-body" style="display:flex;flex-direction:column;gap:8px;">
+          <button class="btn" data-action="export-master" ${state.masterItems.length === 0 ? "disabled" : ""}>Ekspor Master Barang (.xlsx)</button>
+          <div class="toolbar">
+            <button class="btn btn-sm" style="flex:1;" data-action="download-master-template">Unduh Template</button>
+            <button class="btn btn-sm" style="flex:1;" data-action="open-import-master">Impor Master</button>
+          </div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-header"><h3>Label Barcode Code 128</h3></div>
+        <div class="card-body" style="display:flex;flex-direction:column;gap:8px;">
+          <p class="helper-text" style="margin:0;">Cetak lembaran label barcode Code 128B siap scan untuk seluruh Master Barang (atau sesuai filter di tab Master Data).</p>
+          <button class="btn" data-action="print-all-labels" ${state.masterItems.length === 0 ? "disabled" : ""}>Cetak Semua Label (${state.masterItems.length})</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <h3>Ekspor Excel Per Sesi</h3>
+        <span class="helper-text">${state.sessions.length} sesi tersimpan</span>
+      </div>
+      <div class="table-wrap">
+        ${
+          state.sessions.length === 0
+            ? `<div class="empty-state"><strong>Belum ada sesi opname</strong><span>Buat sesi baru di tab Dashboard &amp; Sesi.</span></div>`
+            : `
+              <table>
+                <thead>
+                  <tr>
+                    <th>Tanggal</th>
+                    <th>Judul Sesi</th>
+                    <th>Gudang</th>
+                    <th>PIC Counter / Checker</th>
+                    <th>Status</th>
+                    <th class="num">Ringkasan</th>
+                    <th style="text-align:right;">Ekspor</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${state.sessions
+                    .map(
+                      (s) => `
+                      <tr>
+                        <td class="mono">${esc(formatIsoDate(s.sessionDate))}</td>
+                        <td style="font-weight:600;">${esc(s.title)}</td>
+                        <td>${esc(s.warehouse || "-")}</td>
+                        <td>
+                          <div>${esc(s.picCounter)}</div>
+                          <div class="helper-text">Checker: ${esc(s.picChecker)}</div>
+                        </td>
+                        <td><span class="badge ${s.status === "DRAFT" ? "badge-info" : "badge-success"}">${esc(s.status)}</span></td>
+                        <td class="num">${s.totalItems ?? 0} item <div class="helper-text">${s.matchedItems ?? 0} sesuai • ${s.varianceItems ?? 0} selisih</div></td>
+                        <td style="text-align:right;">
+                          <button class="btn btn-sm" data-action="export-session-by-id" data-id="${esc(s.id)}">Unduh .xlsx</button>
+                        </td>
+                      </tr>
+                    `
+                    )
+                    .join("")}
+                </tbody>
+              </table>
+            `
+        }
+      </div>
+    </div>
+
+    ${
+      state.isDefaultAdmin
+        ? `
+          <div class="card danger-card">
+            <div class="card-header">
+              <div>
+                <h3 style="color:var(--danger);">Zona Bahaya (Admin Utama)</h3>
+                <div class="helper-text">Tindakan penghapusan massal bersifat permanen di server Firestore dan seluruh perangkat Android.</div>
+              </div>
+            </div>
+            <div class="card-body">
+              <div class="toolbar">
+                <button class="btn btn-danger-outline" data-action="delete-all-sessions" ${state.sessions.length === 0 ? "disabled" : ""}>Hapus Semua Sesi Opname (${state.sessions.length})</button>
+                <button class="btn btn-danger-outline" data-action="delete-all-master" ${state.masterItems.length === 0 ? "disabled" : ""}>Hapus Semua Master Barang (${state.masterItems.length})</button>
+              </div>
+            </div>
+          </div>
+        `
+        : ""
+    }
   `;
 }
 

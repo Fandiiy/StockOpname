@@ -227,3 +227,37 @@ export function isValidEmail(email) {
   const e = String(email ?? "").trim().toLowerCase();
   return e.length >= 3 && e.length <= 120 && /^[a-z0-9_.+-]+@[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(e);
 }
+
+export function todayIsoDate() {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+export function generateUnlistedItemCode(description) {
+  const clean = String(description ?? "")
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, "")
+    .slice(0, 6) || "ITEM";
+  const rand = Math.floor(100 + Math.random() * 900);
+  return `TMN-${clean}-${rand}`;
+}
+
+export async function unlistedMasterItemId(itemCode, gudang, location) {
+  const norm = (v) => String(v ?? "").trim().toLowerCase();
+  const source = `${norm(itemCode)}||${norm(gudang)}||${norm(location)}`;
+  if (globalThis.crypto?.subtle) {
+    const buf = new TextEncoder().encode(source);
+    const hash = await globalThis.crypto.subtle.digest("SHA-256", buf);
+    const hex = Array.from(new Uint8Array(hash))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("")
+      .slice(0, 24);
+    return `unlisted_${hex}`;
+  }
+  // Safe deterministic fallback if subtle crypto is unavailable
+  const slug = source.replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 40) || "item";
+  return `unlisted_${slug}`;
+}
