@@ -133,54 +133,93 @@ export function renderAppShell(state, bodyHtml) {
     ? `LIVE • ${formatTime(state.lastSyncAt)}`
     : "LIVE • Terhubung";
 
+  const collapsed = Boolean(state.sidebarCollapsed);
+  const userName = state.user?.displayName || "Admin";
+  const userInitials = userName
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((p) => p[0].toUpperCase())
+    .join("") || "AD";
+
+  const icons = {
+    dashboard: `<svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>`,
+    master: `<svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg>`,
+    reports: `<svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/><path d="M12 18v-6"/><path d="m9 15 3 3 3-3"/></svg>`,
+    members: `<svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>`,
+    collapse: collapsed
+      ? `<svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>`
+      : `<svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>`,
+    logout: `<svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>`
+  };
+
   return `
-    <div class="shell">
-      <aside class="sidebar">
-        <div class="sidebar-brand">
-          <div class="brand-mark">
-            <div class="brand-icon">SO</div>
-            <div>
-              <div>StokOpname</div>
-              <div class="sidebar-sub">${esc(state.workspaceTitle)}</div>
+    <div class="shell ${collapsed ? "sidebar-collapsed" : ""}">
+      <aside class="sidebar" aria-label="Sidebar navigasi">
+        <div class="sidebar-top">
+          <div class="sidebar-brand">
+            <div class="brand-mark">
+              <div class="brand-icon" title="StokOpname - ${esc(state.workspaceTitle)}">SO</div>
+              <div class="sidebar-text">
+                <div>StokOpname</div>
+                <div class="sidebar-sub">${esc(state.workspaceTitle)}</div>
+              </div>
             </div>
           </div>
+          <button
+            class="sidebar-toggle"
+            type="button"
+            data-action="toggle-sidebar"
+            aria-label="${collapsed ? "Perluas sidebar" : "Minimize sidebar"}"
+            aria-expanded="${!collapsed}"
+            title="${collapsed ? "Perluas sidebar" : "Minimize sidebar"}"
+          >
+            ${icons.collapse}
+          </button>
         </div>
         <nav class="nav-list" aria-label="Menu utama">
-          <button class="nav-btn ${state.activeTab === "dashboard" ? "active" : ""}" data-tab="dashboard">
-            <span class="nav-btn-left">Dashboard &amp; Sesi</span>
+          <button class="nav-btn ${state.activeTab === "dashboard" ? "active" : ""}" data-tab="dashboard" title="Dashboard & Sesi (${draftCount} Draft)" aria-label="Dashboard & Sesi">
+            <span class="nav-btn-left">${icons.dashboard}<span class="nav-label">Dashboard &amp; Sesi</span></span>
             <span class="nav-count">${draftCount} Draft</span>
+            <span class="nav-dot-badge" aria-hidden="true">${draftCount}</span>
           </button>
-          <button class="nav-btn ${state.activeTab === "master" ? "active" : ""}" data-tab="master">
-            <span class="nav-btn-left">Master Data</span>
+          <button class="nav-btn ${state.activeTab === "master" ? "active" : ""}" data-tab="master" title="Master Data (${state.masterItems.length})" aria-label="Master Data">
+            <span class="nav-btn-left">${icons.master}<span class="nav-label">Master Data</span></span>
             <span class="nav-count">${state.masterItems.length}</span>
           </button>
-          <button class="nav-btn ${state.activeTab === "reports" ? "active" : ""}" data-tab="reports">
-            <span class="nav-btn-left">Ekspor &amp; Sinkron</span>
+          <button class="nav-btn ${state.activeTab === "reports" ? "active" : ""}" data-tab="reports" title="Ekspor & Sinkron (${state.sessions.length})" aria-label="Ekspor & Sinkron">
+            <span class="nav-btn-left">${icons.reports}<span class="nav-label">Ekspor &amp; Sinkron</span></span>
             <span class="nav-count">${state.sessions.length}</span>
           </button>
-          <button class="nav-btn ${state.activeTab === "members" ? "active" : ""}" data-tab="members">
-            <span class="nav-btn-left">Akun Tim</span>
+          <button class="nav-btn ${state.activeTab === "members" ? "active" : ""}" data-tab="members" title="Akun Tim (${state.members.length})" aria-label="Akun Tim">
+            <span class="nav-btn-left">${icons.members}<span class="nav-label">Akun Tim</span></span>
             <span class="nav-count">${state.members.length}</span>
           </button>
         </nav>
         <div class="user-box">
-          <div>
-            <div class="user-name">${esc(state.user?.displayName || "Admin")}</div>
-            <div class="user-email">${esc(state.user?.email || "")}</div>
-            <div style="margin-top:4px;">
-              <span class="badge ${state.isDefaultAdmin ? "badge-info" : "badge-neutral"}">
-                ${state.isDefaultAdmin ? "ADMIN UTAMA" : "CO-ADMIN"}
-              </span>
+          <div class="user-summary" title="${esc(userName)} (${esc(state.user?.email || "")})">
+            <div class="user-avatar" aria-hidden="true">${esc(userInitials)}</div>
+            <div class="sidebar-text">
+              <div class="user-name">${esc(userName)}</div>
+              <div class="user-email">${esc(state.user?.email || "")}</div>
+              <div style="margin-top:4px;">
+                <span class="badge ${state.isDefaultAdmin ? "badge-info" : "badge-neutral"}">
+                  ${state.isDefaultAdmin ? "ADMIN UTAMA" : "CO-ADMIN"}
+                </span>
+              </div>
             </div>
           </div>
-          <button class="btn btn-sm" data-action="sign-out">Keluar</button>
+          <button class="btn btn-sm logout-btn" data-action="sign-out" title="Keluar" aria-label="Keluar">
+            ${icons.logout}
+            <span class="sidebar-text">Keluar</span>
+          </button>
         </div>
       </aside>
 
       <div class="main">
         <header class="topbar">
           <div class="topbar-title">
-            <h2>${esc(tabMeta.title)}</h2>
+            <h1>${esc(tabMeta.title)}</h1>
             <span>${esc(tabMeta.sub)}</span>
           </div>
           <div class="topbar-actions">
@@ -194,7 +233,19 @@ export function renderAppShell(state, bodyHtml) {
             }
           </div>
         </header>
-        <main class="content">${bodyHtml}</main>
+        <main class="content" tabindex="-1">${bodyHtml}</main>
+        <footer class="app-footer">
+          <div class="footer-left">
+            <strong>StokOpname Web Admin</strong>
+            <span class="footer-sep">•</span>
+            <span>${esc(state.workspaceTitle)}</span>
+          </div>
+          <div class="footer-right">
+            <span>Proyek: <span class="mono">${esc(state.configMeta.projectId)}</span></span>
+            <span class="footer-sep">•</span>
+            <span>${state.isFromCache ? "Mode Cache Lokal" : "Tersinkronisasi Real-Time"}</span>
+          </div>
+        </footer>
       </div>
     </div>
   `;

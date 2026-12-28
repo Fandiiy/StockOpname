@@ -84,6 +84,13 @@ const state = {
   isDefaultAdmin: false,
 
   activeTab: "dashboard",
+  sidebarCollapsed: (() => {
+    try {
+      return localStorage.getItem("stokopname_sidebar_collapsed") === "1";
+    } catch {
+      return false;
+    }
+  })(),
   isFromCache: false,
   lastSyncAt: null,
 
@@ -1469,6 +1476,13 @@ document.addEventListener("click", async (e) => {
         state.workspaceId = null;
         state.selectedSessionId = null;
         state.activeEntries = [];
+        render();
+        break;
+      case "toggle-sidebar":
+        state.sidebarCollapsed = !state.sidebarCollapsed;
+        try {
+          localStorage.setItem("stokopname_sidebar_collapsed", state.sidebarCollapsed ? "1" : "0");
+        } catch { /* noop */ }
         render();
         break;
       case "sync-now":
