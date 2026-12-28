@@ -416,7 +416,7 @@ function renderSessionDetailCard(state, session, summaries, matchedCount, varian
     String(session.createdByEmail || "").trim().toLowerCase() ===
     String(state.user?.email || "").trim().toLowerCase();
   const canEdit = isDraft && isCreator;
-  const canReopen = !isDraft && isCreator;
+  const canReopen = !isDraft;
 
   const availableGudang = uniqueSorted([
     ...state.activeEntries.map((e) => e.gudang),

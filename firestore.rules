@@ -305,7 +305,7 @@ service cloud.firestore {
     // 3. Sesi Stok Opname
     // - Read (get/list): semua anggota workspace (Admin dapat melihat seluruh sesi & download Excel)
     // - Write/Edit/Input: pembuat sesi (createdByEmail == userEmail()) saat DRAFT.
-    //   - Admin mana pun dapat menyelesaikan sesi DRAFT menjadi SELESAI (menutup sesi PIC / sesi lain / sesi lama).
+    //   - Admin mana pun (Admin Utama / Co-Admin) dapat menyelesaikan (DRAFT -> SELESAI) atau membuka kembali (SELESAI -> DRAFT) sesi mana pun (Admin/PIC/lama).
     //   - Admin pembuat: edit metadata/summary saat DRAFT & toggle status DRAFT/SELESAI.
     //   - PIC pembuat: edit metadata/summary, input & hapus baris salah input saat DRAFT, dan selesaikan sesi (DRAFT -> SELESAI).
     // - Delete: Admin Default & Co-Admin dapat menghapus sesi opname.
@@ -331,10 +331,9 @@ service cloud.firestore {
       allow update: if isValidId(sessionId) &&
                        isValidOpnameSession(incoming()) &&
                        incoming().createdAt == existing().createdAt && (
-                         // Any Admin can finish (DRAFT -> SELESAI) any session, including PIC/legacy sessions.
+                         // Any Admin (Default Admin or Co-Admin) can finish (DRAFT -> SELESAI) or reopen (SELESAI -> DRAFT) any session.
                          (isAdmin(workspaceId) &&
-                          existing().status == 'DRAFT' &&
-                          incoming().status == 'SELESAI' &&
+                          incoming().status != existing().status &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
                          (isSessionCreatorData(existing()) && (
                            (isAdmin(workspaceId) && (

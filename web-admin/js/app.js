@@ -1900,9 +1900,10 @@ document.addEventListener("click", async (e) => {
       case "reopen-session": {
         const s = state.sessions.find((x) => x.id === target.dataset.id);
         if (!s) return;
+        const creator = s.createdByEmail || "-";
         openConfirmModal({
           title: "Buka Kembali Sesi?",
-          message: `Sesi "${s.title}" akan dikembalikan ke status DRAFT agar dapat diedit kembali.`,
+          message: `Sesi "${s.title}" (dibuat oleh ${creator}) akan dikembalikan ke status DRAFT agar pembuat sesi dapat melanjutkan atau mengedit input kembali.`,
           confirmLabel: "Buka Kembali",
           onConfirm: async () => {
             await reopenSession(state.workspaceId, s.id);
@@ -1910,7 +1911,7 @@ document.addEventListener("click", async (e) => {
               action: "SESSION_REOPEN",
               category: "SESSION",
               target: s.title,
-              detail: "Status dibuka kembali menjadi DRAFT."
+              detail: `Status dibuka kembali menjadi DRAFT (pembuat: ${creator}).`
             });
             toast(`Sesi "${s.title}" kembali menjadi DRAFT.`, "success");
           }

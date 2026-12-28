@@ -841,8 +841,14 @@ test("Default Admin & Co-Admin manage members; PIC can only create/count DRAFT s
       updatedAt: later,
     })
   );
-  // Default Admin CANNOT edit Co-Admin's session
+  // Default Admin CAN reopen Co-Admin's session (status toggle only), CANNOT edit metadata
   await assertFails(
+    adminDb.doc(`users/${DEFAULT_ADMIN_UID}/opname_sessions/sess_coadmin`).update({
+      title: "Ubah Judul",
+      updatedAt: later,
+    })
+  );
+  await assertSucceeds(
     adminDb.doc(`users/${DEFAULT_ADMIN_UID}/opname_sessions/sess_coadmin`).update({
       status: "DRAFT",
       updatedAt: later,
@@ -875,7 +881,14 @@ test("Default Admin & Co-Admin manage members; PIC can only create/count DRAFT s
       updatedAt: later,
     })
   );
+  // Co-Admin CAN reopen PIC's completed session, while PIC CANNOT reopen
   await assertFails(
+    picDb.doc(`users/${DEFAULT_ADMIN_UID}/opname_sessions/sess_pic_for_admin_close`).update({
+      status: "DRAFT",
+      updatedAt: later,
+    })
+  );
+  await assertSucceeds(
     coAdminDb.doc(`users/${DEFAULT_ADMIN_UID}/opname_sessions/sess_pic_for_admin_close`).update({
       status: "DRAFT",
       updatedAt: later,
