@@ -1313,3 +1313,40 @@ tbody tr.live-flash {
 .row-clickable { cursor: pointer; }
 .row-clickable:hover { background: var(--primary-soft) !important; }
 
+.col-check {
+  width: 40px;
+  text-align: center;
+  padding-left: 10px;
+  padding-right: 6px;
+}
+
+.master-checkbox {
+  width: 16px;
+  height: 16px;
+  cursor: pointer;
+  accent-color: var(--primary);
+  vertical-align: middle;
+}
+
+tbody tr.row-selected {
+  background: var(--primary-soft);
+}
+
+tbody tr.row-selected:hover {
+  background: #dbeafe;
+}
+
+.selection-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--primary-soft);
+  border: 1px solid var(--info-border);
+  font-size: 13px;
+  color: var(--primary);
+}
+

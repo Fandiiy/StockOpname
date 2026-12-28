@@ -748,6 +748,15 @@ export function renderMasterView(state) {
   const start = (page - 1) * PAGE_SIZE;
   const pageItems = filtered.slice(start, start + PAGE_SIZE);
 
+  const canSelect = state.isDefaultAdmin;
+  const selectedIds = state.selectedMasterIds || new Set();
+  const selectedCount = selectedIds.size;
+  const pageSelectedCount = pageItems.filter((m) => selectedIds.has(m.id)).length;
+  const allPageSelected = pageItems.length > 0 && pageSelectedCount === pageItems.length;
+  const somePageSelected = pageSelectedCount > 0 && !allPageSelected;
+  const filteredSelectedCount = filtered.filter((m) => selectedIds.has(m.id)).length;
+  const allFilteredSelected = filtered.length > 0 && filteredSelectedCount === filtered.length;
+
   return `
     <div class="card">
       <div class="card-header">
@@ -762,14 +771,14 @@ export function renderMasterView(state) {
           <button class="btn btn-sm" data-action="open-import-master">Impor Excel / CSV</button>
           <button class="btn btn-sm btn-primary" data-action="add-master">+ Tambah Barang</button>
           ${
-            state.isDefaultAdmin && state.masterItems.length > 0
+            canSelect && state.masterItems.length > 0
               ? `<button class="btn btn-sm btn-danger-outline" data-action="delete-all-master">Hapus Semua</button>`
               : ""
           }
         </div>
       </div>
 
-      <div class="card-body" style="border-bottom:1px solid var(--border);">
+      <div class="card-body" style="border-bottom:1px solid var(--border);display:flex;flex-direction:column;gap:10px;">
         <div class="toolbar">
           <input class="input input-search" type="search" placeholder="Cari Item Code (pakai *), deskripsi, lokasi…" value="${esc(state.masterSearch)}" data-bind="masterSearch" />
           <select class="select" data-bind="masterGudang">
@@ -786,6 +795,24 @@ export function renderMasterView(state) {
               : ""
           }
         </div>
+        ${
+          canSelect && selectedCount > 0
+            ? `
+              <div class="selection-bar">
+                <span><strong>${selectedCount}</strong> item dipilih</span>
+                <div class="toolbar">
+                  ${
+                    !allFilteredSelected && filtered.length > pageItems.length
+                      ? `<button class="btn btn-sm" data-action="select-all-filtered-master">Pilih Semua Filter (${filtered.length})</button>`
+                      : ""
+                  }
+                  <button class="btn btn-sm" data-action="clear-master-selection">Batal Pilih</button>
+                  <button class="btn btn-sm btn-danger" data-action="delete-selected-master">Hapus Terpilih (${selectedCount})</button>
+                </div>
+              </div>
+            `
+            : ""
+        }
       </div>
 
       <div class="table-wrap">
@@ -796,6 +823,12 @@ export function renderMasterView(state) {
               <table>
                 <thead>
                   <tr>
+                    ${
+                      canSelect
+                        ? `<th class="col-check"><input type="checkbox" class="master-checkbox" id="master-select-all" data-select-master-page="1" ${allPageSelected ? "checked" : ""} ${somePageSelected ? 'data-indeterminate="1"' : ""} aria-label="Pilih semua item di halaman ini" title="Pilih semua item di halaman ini" /></th>`
+                        : ""
+                    }
+                    <th class="num" style="width:52px;">No</th>
                     <th>Item Code</th>
                     <th>Description</th>
                     <th>U/M</th>
@@ -808,8 +841,16 @@ export function renderMasterView(state) {
                 <tbody>
                   ${pageItems
                     .map(
-                      (m) => `
-                      <tr>
+                      (m, idx) => {
+                        const isSelected = canSelect && selectedIds.has(m.id);
+                        return `
+                      <tr class="${isSelected ? "row-selected" : ""}">
+                        ${
+                          canSelect
+                            ? `<td class="col-check"><input type="checkbox" class="master-checkbox" data-select-master-id="${esc(m.id)}" ${isSelected ? "checked" : ""} aria-label="Pilih ${esc(m.itemCode)}" /></td>`
+                            : ""
+                        }
+                        <td class="num helper-text">${start + idx + 1}</td>
                         <td class="mono" style="font-weight:700;color:var(--primary);">${esc(m.itemCode)}</td>
                         <td style="font-weight:600;">${esc(m.description)}</td>
                         <td>${esc(m.um || "Pcs")}</td>
@@ -820,13 +861,14 @@ export function renderMasterView(state) {
                           <button class="btn btn-sm" data-action="label-master" data-id="${esc(m.id)}">Label</button>
                           <button class="btn btn-sm" data-action="edit-master" data-id="${esc(m.id)}">Edit</button>
                           ${
-                            state.isDefaultAdmin
+                            canSelect
                               ? `<button class="btn btn-sm btn-danger-outline" data-action="delete-master" data-id="${esc(m.id)}">Hapus</button>`
                               : ""
                           }
                         </td>
                       </tr>
-                    `
+                    `;
+                      }
                     )
                     .join("")}
                 </tbody>
@@ -836,7 +878,7 @@ export function renderMasterView(state) {
       </div>
 
       <div class="pager">
-        <span>Menampilkan ${filtered.length === 0 ? 0 : start + 1}–${Math.min(start + PAGE_SIZE, filtered.length)} dari ${filtered.length} barang</span>
+        <span>Menampilkan ${filtered.length === 0 ? 0 : start + 1}–${Math.min(start + PAGE_SIZE, filtered.length)} dari ${filtered.length} barang${canSelect && selectedCount > 0 ? ` • ${selectedCount} dipilih` : ""}</span>
         <div class="toolbar">
           <button class="btn btn-sm" data-action="master-prev" ${page <= 1 ? "disabled" : ""}>Sebelumnya</button>
           <span class="mono">Hal ${page}/${totalPages}</span>

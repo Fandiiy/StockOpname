@@ -114,7 +114,8 @@ const state = {
   masterSearch: "",
   masterGudang: "",
   masterLocation: "",
-  masterPage: 1
+  masterPage: 1,
+  selectedMasterIds: new Set()
 };
 
 let unsubs = [];
@@ -237,6 +238,12 @@ function render() {
 
   appRoot.innerHTML = renderAppShell(state, bodyHtml);
 
+  // Sync indeterminate state for master select-all checkbox
+  const selectAllEl = document.getElementById("master-select-all");
+  if (selectAllEl) {
+    selectAllEl.indeterminate = selectAllEl.dataset.indeterminate === "1";
+  }
+
   // Restore focus on search input during live background re-renders
   if (focusBind) {
     const next = appRoot.querySelector(`[data-bind="${focusBind}"]`);
@@ -299,6 +306,8 @@ function startWorkspaceStreams() {
       state.workspaceId,
       (items, fromCache) => {
         state.masterItems = items;
+        const validIds = new Set(items.map((m) => m.id));
+        state.selectedMasterIds = new Set([...state.selectedMasterIds].filter((id) => validIds.has(id)));
         state.isFromCache = fromCache;
         state.lastSyncAt = new Date();
         render();
@@ -1713,7 +1722,35 @@ document.addEventListener("click", async (e) => {
           danger: true,
           onConfirm: async () => {
             await deleteMasterItem(state.workspaceId, m.id);
+            state.selectedMasterIds.delete(m.id);
             toast("Barang dihapus dari Master Data.", "success");
+          }
+        });
+        break;
+      }
+      case "select-all-filtered-master": {
+        if (!state.isDefaultAdmin) return;
+        getFilteredMasterItems().forEach((m) => state.selectedMasterIds.add(m.id));
+        render();
+        break;
+      }
+      case "clear-master-selection":
+        state.selectedMasterIds.clear();
+        render();
+        break;
+      case "delete-selected-master": {
+        if (!state.isDefaultAdmin) return;
+        const ids = [...state.selectedMasterIds];
+        if (ids.length === 0) return;
+        openConfirmModal({
+          title: `Hapus ${ids.length} Master Barang Terpilih?`,
+          message: `Sebanyak ${ids.length} item yang dipilih akan dihapus permanen dari Master Data. Sesi opname yang sudah tersimpan tetap aman.`,
+          confirmLabel: `Hapus (${ids.length})`,
+          danger: true,
+          onConfirm: async () => {
+            await deleteAllMasterItems(state.workspaceId, ids);
+            state.selectedMasterIds.clear();
+            toast(`${ids.length} barang terpilih berhasil dihapus dari Master Data.`, "success");
           }
         });
         break;
@@ -1726,6 +1763,7 @@ document.addEventListener("click", async (e) => {
           danger: true,
           onConfirm: async () => {
             await deleteAllMasterItems(state.workspaceId, state.masterItems.map((m) => m.id));
+            state.selectedMasterIds.clear();
             toast("Seluruh Master Data berhasil dihapus.", "success");
           }
         });
@@ -1771,6 +1809,27 @@ document.addEventListener("input", (e) => {
 });
 
 document.addEventListener("change", (e) => {
+  if (e.target.dataset?.selectMasterId) {
+    const id = e.target.dataset.selectMasterId;
+    if (e.target.checked) state.selectedMasterIds.add(id);
+    else state.selectedMasterIds.delete(id);
+    render();
+    return;
+  }
+  if (e.target.dataset?.selectMasterPage) {
+    const filtered = getFilteredMasterItems();
+    const totalPages = Math.max(1, Math.ceil(filtered.length / 100));
+    const page = Math.min(Math.max(1, state.masterPage), totalPages);
+    const start = (page - 1) * 100;
+    const pageItems = filtered.slice(start, start + 100);
+    if (e.target.checked) {
+      pageItems.forEach((m) => state.selectedMasterIds.add(m.id));
+    } else {
+      pageItems.forEach((m) => state.selectedMasterIds.delete(m.id));
+    }
+    render();
+    return;
+  }
   const bind = e.target.dataset?.bind;
   if (!bind) return;
   state[bind] = e.target.value;
