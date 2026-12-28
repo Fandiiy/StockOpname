@@ -771,7 +771,7 @@ test("Default Admin & Co-Admin manage members; PIC can only create/count DRAFT s
   await assertFails(
     picDb.doc(`users/${DEFAULT_ADMIN_UID}/opname_sessions/sess_pic_new/entries/item_1`).delete()
   );
-  // Co-Admin CAN delete master_items, but CANNOT delete sessions (even other or legacy sessions)
+  // Co-Admin CAN delete master_items, sessions, and entries (same as Admin Utama)
   await assertSucceeds(
     coAdminDb.doc(`users/${DEFAULT_ADMIN_UID}/master_items/item_coadmin_del`).set({
       itemCode: "ITM-DEL",
@@ -785,22 +785,16 @@ test("Default Admin & Co-Admin manage members; PIC can only create/count DRAFT s
   await assertSucceeds(
     coAdminDb.doc(`users/${DEFAULT_ADMIN_UID}/master_items/item_coadmin_del`).delete()
   );
-  await assertFails(
+  await assertSucceeds(
+    coAdminDb.doc(`users/${DEFAULT_ADMIN_UID}/opname_sessions/sess_pic_new/entries/item_1`).delete()
+  );
+  await assertSucceeds(
     coAdminDb.doc(`users/${DEFAULT_ADMIN_UID}/opname_sessions/sess_pic_new`).delete()
   );
-  await assertFails(
+  await assertSucceeds(
     coAdminDb.doc(`users/${DEFAULT_ADMIN_UID}/opname_sessions/sess_legacy`).delete()
   );
-  // Default Admin CAN delete legacy & PIC sessions and their entries for cleanup
-  await assertSucceeds(
-    adminDb.doc(`users/${DEFAULT_ADMIN_UID}/opname_sessions/sess_pic_new/entries/item_1`).delete()
-  );
-  await assertSucceeds(
-    adminDb.doc(`users/${DEFAULT_ADMIN_UID}/opname_sessions/sess_pic_new`).delete()
-  );
-  await assertSucceeds(
-    adminDb.doc(`users/${DEFAULT_ADMIN_UID}/opname_sessions/sess_legacy`).delete()
-  );
+  // Default Admin CAN still delete sessions for cleanup
   await assertSucceeds(
     adminDb.doc(`users/${DEFAULT_ADMIN_UID}/opname_sessions/sess_done`).delete()
   );
@@ -854,13 +848,9 @@ test("Default Admin & Co-Admin manage members; PIC can only create/count DRAFT s
       updatedAt: later,
     })
   );
-  // Co-Admin CANNOT delete even their own session
-  await assertFails(
-    coAdminDb.doc(`users/${DEFAULT_ADMIN_UID}/opname_sessions/sess_coadmin`).delete()
-  );
-  // Default Admin CAN delete Co-Admin's session and master item for bulk cleanup
+  // Co-Admin CAN delete their own session
   await assertSucceeds(
-    adminDb.doc(`users/${DEFAULT_ADMIN_UID}/opname_sessions/sess_coadmin`).delete()
+    coAdminDb.doc(`users/${DEFAULT_ADMIN_UID}/opname_sessions/sess_coadmin`).delete()
   );
   // Admin CAN finish (DRAFT -> SELESAI) another user's DRAFT session & legacy DRAFT session
   await assertSucceeds(
@@ -935,6 +925,14 @@ test("Default Admin & Co-Admin manage members; PIC can only create/count DRAFT s
     coAdminDb.doc("app_config/primary_workspace").update({
       workspaceId: COADMIN_UID,
       workspaceTitle: "Hijack",
+      updatedAt: later,
+    })
+  );
+  // Co-Admin CAN rename workspaceTitle while keeping workspaceId intact
+  await assertSucceeds(
+    coAdminDb.doc("app_config/primary_workspace").update({
+      workspaceId: DEFAULT_ADMIN_UID,
+      workspaceTitle: "Gudang Utama Baru",
       updatedAt: later,
     })
   );

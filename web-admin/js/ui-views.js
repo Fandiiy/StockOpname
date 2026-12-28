@@ -305,7 +305,7 @@ export function renderDashboardView(state) {
           <div class="toolbar">
             <button class="btn btn-sm btn-primary" data-action="add-session">+ Buat Sesi</button>
             ${
-              state.isDefaultAdmin && state.sessions.length > 0
+              state.sessions.length > 0
                 ? `<button class="btn btn-sm btn-danger-outline" data-action="delete-all-sessions">Hapus Semua</button>`
                 : ""
             }
@@ -445,11 +445,7 @@ function renderSessionDetailCard(state, session, summaries, matchedCount, varian
               ? `<button class="btn btn-sm" data-action="reopen-session" data-id="${esc(session.id)}">Buka Kembali</button>`
               : ""
           }
-          ${
-            state.isDefaultAdmin
-              ? `<button class="btn btn-sm btn-danger-outline" data-action="delete-session" data-id="${esc(session.id)}">Hapus</button>`
-              : ""
-          }
+          <button class="btn btn-sm btn-danger-outline" data-action="delete-session" data-id="${esc(session.id)}">Hapus</button>
         </div>
       </div>
 
@@ -749,7 +745,7 @@ export function renderMasterView(state) {
   const pageItems = filtered.slice(start, start + PAGE_SIZE);
 
   const canSelect = true;
-  const canDeleteAllMaster = state.isDefaultAdmin;
+  const canDeleteAllMaster = true;
   const selectedIds = state.selectedMasterIds || new Set();
   const selectedCount = selectedIds.size;
   const pageSelectedCount = pageItems.filter((m) => selectedIds.has(m.id)).length;
@@ -989,7 +985,7 @@ export function renderReportsSyncView(state) {
           <div class="helper-text">Workspace: <strong>${esc(state.workspaceTitle)}</strong> • Database: <span class="mono">${esc(state.configMeta.databaseId)}</span></div>
         </div>
         <div class="toolbar">
-          ${state.isDefaultAdmin ? `<button class="btn btn-sm" data-action="edit-workspace-title">Ubah Nama Workspace</button>` : ""}
+          <button class="btn btn-sm" data-action="edit-workspace-title">Ubah Nama Workspace</button>
           <button class="btn btn-sm btn-primary" data-action="sync-now">Sinkronkan Ulang</button>
         </div>
       </div>
@@ -1096,26 +1092,20 @@ export function renderReportsSyncView(state) {
       </div>
     </div>
 
-    ${
-      state.isDefaultAdmin
-        ? `
-          <div class="card danger-card">
-            <div class="card-header">
-              <div>
-                <h3 style="color:var(--danger);">Zona Bahaya (Admin Utama)</h3>
-                <div class="helper-text">Tindakan penghapusan massal bersifat permanen di server Firestore dan seluruh perangkat Android.</div>
-              </div>
-            </div>
-            <div class="card-body">
-              <div class="toolbar">
-                <button class="btn btn-danger-outline" data-action="delete-all-sessions" ${state.sessions.length === 0 ? "disabled" : ""}>Hapus Semua Sesi Opname (${state.sessions.length})</button>
-                <button class="btn btn-danger-outline" data-action="delete-all-master" ${state.masterItems.length === 0 ? "disabled" : ""}>Hapus Semua Master Barang (${state.masterItems.length})</button>
-              </div>
-            </div>
-          </div>
-        `
-        : ""
-    }
+    <div class="card danger-card">
+      <div class="card-header">
+        <div>
+          <h3 style="color:var(--danger);">Zona Bahaya (Admin)</h3>
+          <div class="helper-text">Tindakan penghapusan massal bersifat permanen di server Firestore dan seluruh perangkat Android.</div>
+        </div>
+      </div>
+      <div class="card-body">
+        <div class="toolbar">
+          <button class="btn btn-danger-outline" data-action="delete-all-sessions" ${state.sessions.length === 0 ? "disabled" : ""}>Hapus Semua Sesi Opname (${state.sessions.length})</button>
+          <button class="btn btn-danger-outline" data-action="delete-all-master" ${state.masterItems.length === 0 ? "disabled" : ""}>Hapus Semua Master Barang (${state.masterItems.length})</button>
+        </div>
+      </div>
+    </div>
   `;
 }
 

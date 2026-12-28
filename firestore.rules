@@ -172,15 +172,25 @@ service cloud.firestore {
       allow get: if isSignedIn();
       allow list: if false;
 
-      allow create, update: if isDefaultAdmin() &&
-                               incoming().keys().hasAll(['workspaceId', 'workspaceTitle', 'updatedAt']) &&
-                               incoming().keys().hasOnly(['workspaceId', 'workspaceTitle', 'updatedAt']) &&
-                               incoming().workspaceId == request.auth.uid &&
-                               isValidId(incoming().workspaceId) &&
-                               incoming().workspaceTitle is string &&
-                               incoming().workspaceTitle.size() >= 1 &&
-                               incoming().workspaceTitle.size() <= 100 &&
-                               isValidTimestamp(incoming().updatedAt);
+      allow create: if isDefaultAdmin() &&
+                       incoming().keys().hasAll(['workspaceId', 'workspaceTitle', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['workspaceId', 'workspaceTitle', 'updatedAt']) &&
+                       incoming().workspaceId == request.auth.uid &&
+                       isValidId(incoming().workspaceId) &&
+                       incoming().workspaceTitle is string &&
+                       incoming().workspaceTitle.size() >= 1 &&
+                       incoming().workspaceTitle.size() <= 100 &&
+                       isValidTimestamp(incoming().updatedAt);
+
+      allow update: if isAdmin(existing().workspaceId) &&
+                       incoming().keys().hasAll(['workspaceId', 'workspaceTitle', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['workspaceId', 'workspaceTitle', 'updatedAt']) &&
+                       incoming().workspaceId == existing().workspaceId &&
+                       isValidId(incoming().workspaceId) &&
+                       incoming().workspaceTitle is string &&
+                       incoming().workspaceTitle.size() >= 1 &&
+                       incoming().workspaceTitle.size() <= 100 &&
+                       isValidTimestamp(incoming().updatedAt);
 
       allow delete: if false;
     }
@@ -265,7 +275,7 @@ service cloud.firestore {
     //   - Admin mana pun dapat menyelesaikan sesi DRAFT menjadi SELESAI (menutup sesi PIC / sesi lain / sesi lama).
     //   - Admin pembuat: edit metadata/summary saat DRAFT & toggle status DRAFT/SELESAI.
     //   - PIC pembuat: edit metadata/summary, input & hapus baris salah input saat DRAFT, dan selesaikan sesi (DRAFT -> SELESAI).
-    // - Delete: HANYA Admin Default (muhamadirfandi09@gmail.com) yang dapat menghapus sesi opname.
+    // - Delete: Admin Default & Co-Admin dapat menghapus sesi opname.
     match /users/{workspaceId}/opname_sessions/{sessionId} {
       allow get: if isWorkspaceMember(workspaceId) && isValidId(sessionId);
       allow list: if isWorkspaceMember(workspaceId);
@@ -309,13 +319,13 @@ service cloud.firestore {
                          ))
                        );
 
-      allow delete: if isWorkspaceOwner(workspaceId) &&
+      allow delete: if isAdmin(workspaceId) &&
                        isValidId(sessionId);
 
       // 4. Detail Hitungan Stok Aktual dalam Sesi Opname
       // - Read (get/list): semua anggota workspace
       // - Create/Update: HANYA pembuat sesi saat sesi berstatus DRAFT
-      // - Delete: Admin Default (untuk pembersihan sesi), atau pembuat sesi (Admin/PIC) saat DRAFT
+      // - Delete: Admin Default & Co-Admin (untuk pembersihan sesi), atau pembuat sesi (Admin/PIC) saat DRAFT
       match /entries/{entryId} {
         allow get: if isWorkspaceMember(workspaceId) && isValidId(sessionId) && isValidId(entryId);
         allow list: if isWorkspaceMember(workspaceId) && isValidId(sessionId);
@@ -341,7 +351,7 @@ service cloud.firestore {
 
         allow delete: if isValidId(sessionId) &&
                          isValidId(entryId) && (
-                           isWorkspaceOwner(workspaceId) ||
+                           isAdmin(workspaceId) ||
                            (isWorkspaceMember(workspaceId) &&
                             isSessionCreator(workspaceId, sessionId) &&
                             sessionIsDraft(workspaceId, sessionId))
