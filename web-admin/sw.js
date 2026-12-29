@@ -1,15 +1,24 @@
 /**
- * Service Worker for StokOpname Web Admin (v2.2.2).
- * Caches only same-origin static app shell files so Firebase Auth/Firestore
- * real-time streams and SheetJS SRI remain untouched and always accurate.
+ * Service Worker for StokOpname Web Admin (v2.2.3).
+ * Pre-caches same-origin versioned app shell files for fast repeat loads and
+ * offline resilience while keeping Firebase Auth/Firestore streams live.
  */
-const CACHE_NAME = "stokopname-web-v2.2.2";
+const CACHE_NAME = "stokopname-web-v2.2.3";
 const APP_SHELL = [
   "./",
   "./index.html",
   "./styles.css?v=2.2.2",
   "./icon.svg",
-  "./manifest.webmanifest"
+  "./manifest.webmanifest",
+  "./js/app.js?v=2.2.2",
+  "./js/barcode.js?v=2.2.2",
+  "./js/excel.js?v=2.2.2",
+  "./js/firebase-service.js?v=2.2.2",
+  "./js/modals.js?v=2.2.2",
+  "./js/qrcode.js?v=2.2.2",
+  "./js/report-print.js?v=2.2.2",
+  "./js/ui-views.js?v=2.2.2",
+  "./js/utils.js?v=2.2.2"
 ];
 
 self.addEventListener("install", (event) => {

@@ -66,7 +66,8 @@ object ExcelExporter {
     }
 
     fun saveTempWorkbook(context: Context, fileName: String, bytes: ByteArray): File {
-        val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+        val dir = ExportCacheCleaner.exportsDir(context)
+        ExportCacheCleaner.pruneOldFiles(dir)
         val file = File(dir, fileName)
         file.writeBytes(bytes)
         return file

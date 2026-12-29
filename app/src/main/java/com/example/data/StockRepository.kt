@@ -6,6 +6,7 @@ import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
+import com.google.firebase.firestore.AggregateSource
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
@@ -1323,13 +1324,16 @@ class StockRepository(
         }
     }
 
-    fun observeAuditLogs(workspaceId: String): Flow<SyncSnapshot<List<AuditLogEntry>>> = flow {
+    fun observeAuditLogs(
+        workspaceId: String,
+        maxLogs: Long = 200L
+    ): Flow<SyncSnapshot<List<AuditLogEntry>>> = flow {
         require(workspaceId.isNotBlank()) { "Workspace ID tidak valid" }
         val path = "users/$workspaceId/audit_logs"
         emitAll(
             auditLogsCollection(workspaceId)
                 .orderBy("createdAt", Query.Direction.DESCENDING)
-                .limit(200)
+                .limit(maxLogs.coerceAtLeast(1L))
                 .snapshots(MetadataChanges.INCLUDE)
                 .map { snapshot ->
                     val logs = snapshot.documents.mapNotNull { doc ->
@@ -1394,13 +1398,16 @@ class StockRepository(
         }
     }
 
-    fun observeArchivedSessions(workspaceId: String): Flow<SyncSnapshot<List<ArchivedSession>>> = flow {
+    fun observeArchivedSessions(
+        workspaceId: String,
+        maxArchives: Long = 100L
+    ): Flow<SyncSnapshot<List<ArchivedSession>>> = flow {
         require(workspaceId.isNotBlank()) { "Workspace ID tidak valid" }
         val path = "users/$workspaceId/archived_sessions"
         emitAll(
             archivedSessionsCollection(workspaceId)
                 .orderBy("archivedAt", Query.Direction.DESCENDING)
-                .limit(100)
+                .limit(maxArchives.coerceAtLeast(1L))
                 .snapshots(MetadataChanges.INCLUDE)
                 .map { snapshot ->
                     val archives = snapshot.documents.mapNotNull { doc ->
@@ -1693,6 +1700,38 @@ class StockRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.DELETE, "users/$workspaceId/archived_sessions")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun getMasterItemsCount(workspaceId: String): Result<Long> {
+        return try {
+            requireUserId()
+            val snap = masterCollection(workspaceId)
+                .count()
+                .get(AggregateSource.SERVER)
+                .await()
+            Result.success(snap.count)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, "users/$workspaceId/master_items")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun getSessionsCount(workspaceId: String): Result<Long> {
+        return try {
+            requireUserId()
+            val snap = sessionsCollection(workspaceId)
+                .count()
+                .get(AggregateSource.SERVER)
+                .await()
+            Result.success(snap.count)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, "users/$workspaceId/opname_sessions")
             Result.failure(e)
         }
     }

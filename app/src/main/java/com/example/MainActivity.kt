@@ -65,6 +65,7 @@ import com.example.auth.signOut
 import com.example.data.AppConfig
 import com.example.data.BackupAndReportHelper
 import com.example.data.ExcelExporter
+import com.example.data.ExportCacheCleaner
 import com.example.data.NetworkMonitor
 import com.example.data.StockRepository
 import com.example.data.UiState
@@ -118,9 +119,16 @@ private data class PendingExport(
 
 @Composable
 private fun AppContent() {
+    val appContext = LocalContext.current.applicationContext
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
     var isVerifyingLoginGate by remember { mutableStateOf(false) }
     var authBlockedMessage by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) {
+            ExportCacheCleaner.pruneOldExports(appContext)
+        }
+    }
 
     DisposableEffect(Unit) {
         val listener = FirebaseAuth.AuthStateListener { auth ->

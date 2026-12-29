@@ -19,5 +19,7 @@ export const DEFAULT_FIREBASE_META = {
   defaultAdminEmail: "muhamadirfandi09@gmail.com",
   // Opsional: isi jika tidak deploy di Firebase Hosting
   apiKey: "AIzaSyAeXWQTierwCZYmM0bcxe-4ofemp7WgrH4",
-  appId: "1:548651392281:web:822409e96d546c6a7af988"
+  appId: "1:548651392281:web:822409e96d546c6a7af988",
+  // Opsional (sangat disarankan untuk produksi): isi reCAPTCHA v3 Site Key dari Firebase App Check
+  recaptchaSiteKey: ""
 };
