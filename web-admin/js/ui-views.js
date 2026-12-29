@@ -1271,6 +1271,11 @@ export function renderReportsSyncView(state) {
             <div class="kpi-value">${state.members.length}</div>
             <div class="kpi-sub">${state.members.filter((m) => m.role === "ADMIN").length} Admin • ${state.members.filter((m) => m.role === "PIC").length} PIC</div>
           </div>
+          <div class="kpi-card ${state.appCheckEnabled ? "success" : "warning"}">
+            <div class="kpi-label">Keamanan Web</div>
+            <div style="font-size:15px;font-weight:700;margin-top:4px;">${state.appCheckEnabled ? "App Check Aktif" : "App Check Belum Diisi"}</div>
+            <div class="kpi-sub">${state.appCheckEnabled ? "Dilindungi reCAPTCHA v3" : "Isi recaptchaSiteKey di config"} • Auto-logout 15 mnt</div>
+          </div>
         </div>
       </div>
     </div>

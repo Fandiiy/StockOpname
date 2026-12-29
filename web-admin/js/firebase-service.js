@@ -71,22 +71,24 @@ export function clearWebConfig() {
   localStorage.removeItem(CONFIG_STORAGE_KEY);
 }
 
+function isValidStoredConfig(stored) {
+  if (!stored || typeof stored !== "object") return false;
+  const apiKey = String(stored.apiKey || "").trim();
+  const projectId = String(stored.projectId || "").trim();
+  const appId = String(stored.appId || "").trim();
+  if (!apiKey || !projectId || !appId) return false;
+  if (!/^[a-z0-9-]+$/i.test(projectId)) return false;
+  if (stored.authDomain && !/^[a-z0-9.-]+$/i.test(String(stored.authDomain).trim())) return false;
+  return true;
+}
+
 export async function resolveFirebaseConfig() {
-  // 1. User-supplied config saved in browser localStorage
-  const stored = getStoredWebConfig();
-  if (stored?.apiKey && stored?.projectId && stored?.appId) {
-    return {
-      ...DEFAULT_FIREBASE_META,
-      ...stored,
-      databaseId: stored.databaseId || DEFAULT_FIREBASE_META.databaseId,
-      source: "localStorage"
-    };
-  }
-  // 2. Config edited directly in firebase-config.js
+  // 1. Konfigurasi produksi di firebase-config.js SELALU menjadi prioritas utama
+  //    agar browser bersama tidak bisa dialihkan melalui modifikasi localStorage.
   if (DEFAULT_FIREBASE_META.apiKey && DEFAULT_FIREBASE_META.appId) {
     return { ...DEFAULT_FIREBASE_META, source: "firebase-config.js" };
   }
-  // 3. Auto-config served by Firebase Hosting
+  // 2. Konfigurasi otomatis dari Firebase Hosting
   try {
     const res = await fetch("/__/firebase/init.json", { cache: "no-store" });
     if (res.ok) {
@@ -102,6 +104,16 @@ export async function resolveFirebaseConfig() {
     }
   } catch {
     // Not on Firebase Hosting — fall through
+  }
+  // 3. Cadangan localStorage HANYA jika konfigurasi utama & Hosting tidak tersedia
+  const stored = getStoredWebConfig();
+  if (isValidStoredConfig(stored)) {
+    return {
+      ...DEFAULT_FIREBASE_META,
+      ...stored,
+      databaseId: stored.databaseId || DEFAULT_FIREBASE_META.databaseId,
+      source: "localStorage"
+    };
   }
   return null;
 }
@@ -138,6 +150,7 @@ export async function initFirebase(config) {
 
   // Optional App Check (activates automatically once a reCAPTCHA v3 site key is configured)
   const siteKey = String(config.recaptchaSiteKey || "").trim();
+  let appCheckEnabled = false;
   if (siteKey) {
     try {
       const { initializeAppCheck, ReCaptchaV3Provider } = await import(
@@ -147,6 +160,7 @@ export async function initFirebase(config) {
         provider: new ReCaptchaV3Provider(siteKey),
         isTokenAutoRefreshEnabled: true
       });
+      appCheckEnabled = true;
     } catch (err) {
       console.warn("Firebase App Check dilewati:", err?.message || err);
     }
@@ -166,7 +180,7 @@ export async function initFirebase(config) {
     // Fallback cleanly if IndexedDB is blocked or Firestore was already initialized
     db = getFirestore(app, activeDatabaseId);
   }
-  return { app, auth, db, databaseId: activeDatabaseId };
+  return { app, auth, db, databaseId: activeDatabaseId, appCheckEnabled };
 }
 
 export function subscribeAuth(cb) {

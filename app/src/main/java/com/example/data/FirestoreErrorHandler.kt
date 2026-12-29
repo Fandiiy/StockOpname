@@ -1,6 +1,7 @@
 package com.example.data
 
 import android.util.Log
+import com.example.BuildConfig
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -17,6 +18,11 @@ enum class OperationType(val value: String) {
     WRITE("write"),
 }
 
+private val EMAIL_REGEX = Regex("[a-zA-Z0-9._%+\\-]+@[a-zA-Z0-9.\\-]+\\.[a-zA-Z]{2,}")
+
+internal fun redactSensitiveText(input: String): String =
+    EMAIL_REGEX.replace(input, "[redacted-email]")
+
 fun handleFirestoreError(
     exception: Throwable,
     operationType: OperationType,
@@ -26,6 +32,20 @@ fun handleFirestoreError(
     val rootError = causes.firstOrNull { it is FirebaseFirestoreException }
         ?: causes.firstOrNull { it !is CancellationException }
         ?: exception
+
+    val rawMessage = rootError.message ?: rootError.toString()
+
+    if (!BuildConfig.DEBUG) {
+        val safePath = path?.let(::redactSensitiveText)
+        val safeMessage = redactSensitiveText(rawMessage)
+        val errorInfoJson = JSONObject().apply {
+            put("error", safeMessage)
+            put("operationType", operationType.value)
+            put("path", safePath)
+        }.toString()
+        Log.e("FirestoreError", "Firestore Error: $errorInfoJson")
+        return errorInfoJson
+    }
 
     val currentUser = try {
         Firebase.auth.currentUser
@@ -49,7 +69,7 @@ fun handleFirestoreError(
     }
 
     val errorInfoJson = JSONObject().apply {
-        put("error", rootError.message ?: rootError.toString())
+        put("error", rawMessage)
         put("operationType", operationType.value)
         put("path", path)
         put("authInfo", authInfoJson)

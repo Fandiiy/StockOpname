@@ -397,7 +397,29 @@ function detectColumns(headers) {
   return col;
 }
 
+export const MAX_IMPORT_FILE_BYTES = 10 * 1024 * 1024;
+export const MAX_IMPORT_ROWS = 50000;
+const ALLOWED_IMPORT_EXT = /\.(xlsx|xls|csv|tsv)$/i;
+
+export function validateImportFileMeta(file) {
+  if (!file) {
+    throw new Error("File tidak ditemukan.");
+  }
+  const name = String(file.name || "").trim();
+  if (!ALLOWED_IMPORT_EXT.test(name)) {
+    throw new Error("Format file tidak didukung. Gunakan .xlsx, .xls, .csv, atau .tsv.");
+  }
+  const size = Number(file.size || 0);
+  if (size <= 0) {
+    throw new Error("File kosong atau tidak dapat dibaca.");
+  }
+  if (size > MAX_IMPORT_FILE_BYTES) {
+    throw new Error(`Ukuran file melebihi batas maksimal ${MAX_IMPORT_FILE_BYTES / (1024 * 1024)} MB. Pecah file atau simpan sebagai .csv yang lebih ringkas.`);
+  }
+}
+
 export async function parseMasterFile(file, existingMasterItems = []) {
+  validateImportFileMeta(file);
   const XLSX = requireXlsx();
   const buf = await file.arrayBuffer();
   const wb = XLSX.read(buf, { type: "array" });
@@ -411,6 +433,9 @@ export async function parseMasterFile(file, existingMasterItems = []) {
 
   const headerRowIdx = matrix.findIndex((r) => Array.isArray(r) && r.some((cell) => String(cell).trim() !== ""));
   if (headerRowIdx < 0) throw new Error("Baris header tidak ditemukan.");
+  if (matrix.length - (headerRowIdx + 1) > MAX_IMPORT_ROWS) {
+    throw new Error(`Jumlah baris data melebihi batas maksimal ${MAX_IMPORT_ROWS.toLocaleString("id-ID")} baris per unggahan.`);
+  }
   const headers = matrix[headerRowIdx];
   const col = detectColumns(headers);
 

@@ -29,6 +29,11 @@ object MasterImportParser {
 
     const val TEMPLATE_FILE_NAME = "Template_Master_Data.xlsx"
     const val CSV_TEMPLATE_FILE_NAME = "Template_Master_Data.csv"
+    const val MAX_IMPORT_FILE_BYTES = 10 * 1024 * 1024
+    const val MAX_ZIP_ENTRIES = 100
+    const val MAX_ZIP_ENTRY_BYTES = 20 * 1024 * 1024
+    const val MAX_ZIP_TOTAL_BYTES = 30 * 1024 * 1024
+    const val MAX_IMPORT_ROWS = 50_000
 
     val TEMPLATE_HEADERS = listOf(
         "Warehouse",
@@ -120,6 +125,14 @@ object MasterImportParser {
         if (bytes.isEmpty()) {
             return MasterImportResult(emptyList(), emptyList(), 0, "File kosong atau tidak dapat dibaca.")
         }
+        if (bytes.size > MAX_IMPORT_FILE_BYTES) {
+            return MasterImportResult(
+                items = emptyList(),
+                matchedColumns = emptyList(),
+                ignoredColumnCount = 0,
+                errorHint = "Ukuran file melebihi batas maksimal ${MAX_IMPORT_FILE_BYTES / (1024 * 1024)} MB. Pecah file atau simpan sebagai .csv yang lebih ringkas."
+            )
+        }
         val lowerName = fileName.lowercase()
         val isZipXlsx = bytes.size >= 4 &&
             bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte() &&
@@ -145,17 +158,79 @@ object MasterImportParser {
         }
     }
 
+    private fun isNeededXlsxEntry(name: String): Boolean {
+        return name == "xl/sharedStrings.xml" ||
+            (name.startsWith("xl/worksheets/sheet") && name.endsWith(".xml"))
+    }
+
+    private fun readZipEntryBounded(
+        zip: ZipInputStream,
+        remainingTotalBytes: Long
+    ): ByteArray? {
+        val maxAllowed = minOf(MAX_ZIP_ENTRY_BYTES.toLong(), remainingTotalBytes)
+        if (maxAllowed <= 0L) return null
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        var total = 0L
+        while (true) {
+            val read = zip.read(buffer)
+            if (read == -1) break
+            total += read
+            if (total > maxAllowed) return null
+            out.write(buffer, 0, read)
+        }
+        return out.toByteArray()
+    }
+
     fun parseMasterXlsx(bytes: ByteArray): MasterImportResult {
+        if (bytes.size > MAX_IMPORT_FILE_BYTES) {
+            return MasterImportResult(
+                items = emptyList(),
+                matchedColumns = emptyList(),
+                ignoredColumnCount = 0,
+                errorHint = "Ukuran file .xlsx melebihi batas maksimal ${MAX_IMPORT_FILE_BYTES / (1024 * 1024)} MB."
+            )
+        }
         val entries = mutableMapOf<String, ByteArray>()
-        ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
-            var entry = zip.nextEntry
-            while (entry != null) {
-                if (!entry.isDirectory) {
-                    entries[entry.name] = zip.readBytes()
+        var entryCount = 0
+        var totalExtractedBytes = 0L
+        try {
+            ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
+                var entry = zip.nextEntry
+                while (entry != null) {
+                    entryCount++
+                    if (entryCount > MAX_ZIP_ENTRIES) {
+                        return MasterImportResult(
+                            items = emptyList(),
+                            matchedColumns = emptyList(),
+                            ignoredColumnCount = 0,
+                            errorHint = "Struktur file .xlsx terlalu kompleks (melebihi $MAX_ZIP_ENTRIES entri)."
+                        )
+                    }
+                    val entryName = entry.name
+                    if (!entry.isDirectory && isNeededXlsxEntry(entryName)) {
+                        val remaining = MAX_ZIP_TOTAL_BYTES.toLong() - totalExtractedBytes
+                        val data = readZipEntryBounded(zip, remaining)
+                            ?: return MasterImportResult(
+                                items = emptyList(),
+                                matchedColumns = emptyList(),
+                                ignoredColumnCount = 0,
+                                errorHint = "Isi file .xlsx terlalu besar saat diekstrak (melebihi batas aman ${MAX_ZIP_TOTAL_BYTES / (1024 * 1024)} MB)."
+                            )
+                        totalExtractedBytes += data.size
+                        entries[entryName] = data
+                    }
+                    zip.closeEntry()
+                    entry = zip.nextEntry
                 }
-                zip.closeEntry()
-                entry = zip.nextEntry
             }
+        } catch (_: Exception) {
+            return MasterImportResult(
+                items = emptyList(),
+                matchedColumns = emptyList(),
+                ignoredColumnCount = 0,
+                errorHint = "File .xlsx rusak atau tidak dapat dibaca dengan aman."
+            )
         }
 
         val sheetBytes = entries["xl/worksheets/sheet1.xml"]
@@ -178,9 +253,18 @@ object MasterImportParser {
         val cleanedText = rawText.removePrefix("\uFEFF")
         val lines = cleanedText.lineSequence()
             .filter { it.isNotBlank() }
+            .take(MAX_IMPORT_ROWS + 25)
             .toList()
         if (lines.isEmpty()) {
             return MasterImportResult(emptyList(), emptyList(), 0, "File CSV kosong.")
+        }
+        if (lines.size > MAX_IMPORT_ROWS + 20) {
+            return MasterImportResult(
+                items = emptyList(),
+                matchedColumns = emptyList(),
+                ignoredColumnCount = 0,
+                errorHint = "Jumlah baris melebihi batas maksimal $MAX_IMPORT_ROWS baris per unggahan."
+            )
         }
 
         val firstLine = lines.first()
@@ -218,6 +302,14 @@ object MasterImportParser {
         val headerMap = detectHeaderRow(nonEmptyRows)
         if (headerMap != null) {
             val dataRows = nonEmptyRows.drop(headerMap.headerRowIndex + 1)
+            if (dataRows.size > MAX_IMPORT_ROWS) {
+                return MasterImportResult(
+                    items = emptyList(),
+                    matchedColumns = headerMap.matchedLabels,
+                    ignoredColumnCount = headerMap.ignoredCount,
+                    errorHint = "Jumlah baris data melebihi batas maksimal $MAX_IMPORT_ROWS baris per unggahan."
+                )
+            }
             val items = dataRows.mapNotNull { row ->
                 val itemCode = headerMap.itemCol?.let { row.getOrNull(it) }.orEmpty().trim()
                 val description = headerMap.descriptionCol?.let { row.getOrNull(it) }.orEmpty().trim()

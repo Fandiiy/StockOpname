@@ -15,7 +15,7 @@ import {
   exportMasterTemplateExcel,
   exportSessionExcel,
   parseMasterFile
-} from "./excel.js?v=2.2.2";
+} from "./excel.js?v=2.2.6";
 import {
   addMasterEntry,
   addUnlistedEntry,
@@ -55,7 +55,7 @@ import {
   updateOpnameEntry,
   updateOpnameSession,
   updateWorkspaceTitle
-} from "./firebase-service.js?v=2.2.5";
+} from "./firebase-service.js?v=2.2.6";
 import {
   closeModal,
   getModalRoot,
@@ -76,7 +76,7 @@ import {
   renderMasterView,
   renderMembersView,
   renderReportsSyncView
-} from "./ui-views.js?v=2.2.4";
+} from "./ui-views.js?v=2.2.6";
 import {
   clampQty,
   debounce,
@@ -178,6 +178,88 @@ function stopCameraScanner() {
 }
 
 setModalCloseHook(stopCameraScanner);
+
+const IDLE_TIMEOUT_MS = 15 * 60 * 1000;
+const IDLE_WARNING_MS = 14 * 60 * 1000;
+const IDLE_EVENTS = ["mousemove", "mousedown", "keydown", "touchstart", "scroll", "click"];
+
+let idleWarningTimer = null;
+let idleLogoutTimer = null;
+let idleLastActivityAt = 0;
+let idleMonitorActive = false;
+
+function clearIdleTimers() {
+  if (idleWarningTimer) {
+    clearTimeout(idleWarningTimer);
+    idleWarningTimer = null;
+  }
+  if (idleLogoutTimer) {
+    clearTimeout(idleLogoutTimer);
+    idleLogoutTimer = null;
+  }
+}
+
+async function performIdleLogout() {
+  stopIdleMonitor();
+  cleanupSubscriptions();
+  closeModal();
+  state.authError = "Sesi berakhir otomatis karena tidak ada aktivitas selama 15 menit. Silakan masuk kembali.";
+  state.accessDenied = null;
+  state.workspaceId = null;
+  state.selectedSessionId = null;
+  state.activeEntries = [];
+  state.auditLogs = [];
+  state.archivedSessions = [];
+  try {
+    await signOutUser();
+  } catch {
+    state.user = null;
+  }
+  render();
+}
+
+function scheduleIdleTimers() {
+  clearIdleTimers();
+  if (!idleMonitorActive || !state.user) return;
+  idleWarningTimer = setTimeout(() => {
+    if (idleMonitorActive && state.user) {
+      toast("Tidak ada aktivitas. Sesi akan otomatis keluar dalam 1 menit.", "warning");
+    }
+  }, IDLE_WARNING_MS);
+  idleLogoutTimer = setTimeout(() => {
+    void performIdleLogout();
+  }, IDLE_TIMEOUT_MS);
+}
+
+function onUserActivity() {
+  if (!idleMonitorActive || !state.user) return;
+  const now = Date.now();
+  if (now - idleLastActivityAt < 5000) return;
+  idleLastActivityAt = now;
+  scheduleIdleTimers();
+}
+
+function startIdleMonitor() {
+  if (idleMonitorActive) {
+    idleLastActivityAt = Date.now();
+    scheduleIdleTimers();
+    return;
+  }
+  idleMonitorActive = true;
+  idleLastActivityAt = Date.now();
+  IDLE_EVENTS.forEach((evt) => {
+    window.addEventListener(evt, onUserActivity, { passive: true });
+  });
+  scheduleIdleTimers();
+}
+
+function stopIdleMonitor() {
+  idleMonitorActive = false;
+  clearIdleTimers();
+  IDLE_EVENTS.forEach((evt) => {
+    window.removeEventListener(evt, onUserActivity);
+  });
+}
 
 function cleanupSubscriptions() {
   unsubs.forEach((fn) => {
@@ -1867,6 +1949,7 @@ document.addEventListener("click", async (e) => {
         await signInWithGoogle();
         break;
       case "sign-out":
+        stopIdleMonitor();
         cleanupSubscriptions();
         await signOutUser();
         state.accessDenied = null;
@@ -2491,7 +2574,8 @@ async function boot() {
   }
   state.configMeta = cfg;
   try {
-    await initFirebase(cfg);
+    const fb = await initFirebase(cfg);
+    state.appCheckEnabled = Boolean(fb?.appCheckEnabled);
   } catch (err) {
     state.booting = false;
     state.needsConfig = true;
@@ -2507,6 +2591,7 @@ async function boot() {
     state.booting = false;
 
     if (!user) {
+      stopIdleMonitor();
       render();
       return;
     }
@@ -2514,6 +2599,7 @@ async function boot() {
     try {
       const access = await resolveAdminWorkspace(user);
       if (!access.allowed) {
+        stopIdleMonitor();
         state.accessDenied = access.reason;
         render();
         return;
@@ -2521,9 +2607,11 @@ async function boot() {
       state.workspaceId = access.workspaceId;
       state.workspaceTitle = access.workspaceTitle;
       state.isDefaultAdmin = access.isDefaultAdmin;
+      startIdleMonitor();
       startWorkspaceStreams();
       render();
     } catch (err) {
+      stopIdleMonitor();
       state.accessDenied = `Gagal memverifikasi akses workspace: ${err.message}`;
       render();
     }
