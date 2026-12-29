@@ -14,7 +14,7 @@ import {
   normalizeCustomerForItem,
   roundQty,
   summarizeByItem
-} from "./utils.js?v=2.2.1";
+} from "./utils.js?v=2.2.2";
 
 export function openBeritaAcaraPrintWindow(session, entries, workspaceTitle = "Gudang Utama") {
   const win = window.open("", "_blank", "width=980,height=760");
@@ -227,8 +227,8 @@ export function openBeritaAcaraPrintWindow(session, entries, workspaceTitle = "G
 </head>
 <body>
   <div class="toolbar">
-    <button class="btn" onclick="window.close()">Tutup</button>
-    <button class="btn btn-primary" onclick="window.print()">Cetak / Simpan PDF</button>
+    <button type="button" class="btn" id="btn-close-report">Tutup</button>
+    <button type="button" class="btn btn-primary" id="btn-print-report">Cetak / Simpan PDF</button>
   </div>
 
   <div class="doc-header">
@@ -322,5 +322,20 @@ export function openBeritaAcaraPrintWindow(session, entries, workspaceTitle = "G
   win.document.open();
   win.document.write(html);
   win.document.close();
+
+  const closeBtn = win.document.getElementById("btn-close-report");
+  if (closeBtn) {
+    closeBtn.addEventListener("click", () => {
+      win.close();
+    });
+  }
+  const printBtn = win.document.getElementById("btn-print-report");
+  if (printBtn) {
+    printBtn.addEventListener("click", () => {
+      win.focus();
+      win.print();
+    });
+  }
+
   win.focus();
 }

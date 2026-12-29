@@ -3,7 +3,7 @@
  * Zero external dependencies, works 100% offline, supports up to 106 UTF-8 bytes
  * (comfortably exceeding StokOpname's 64-character Item Code limit).
  */
-import { esc } from "./utils.js?v=2.2.1";
+import { esc } from "./utils.js?v=2.2.2";
 
 // Error Correction Level M parameters for Versions 1–6
 // [version, totalCodewords, ecPerBlock, numBlocks, dataPerBlock]

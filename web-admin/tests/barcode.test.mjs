@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildQrSvg, encodeQrCode, rsComputeEC } from "../js/qrcode.js?v=2.2.1";
+import { buildQrSvg, encodeQrCode, rsComputeEC } from "../js/qrcode.js?v=2.2.2";
 import {
   AUTO_QR_MIN_LENGTH,
   QUIET_ZONE_MODULES,
   buildBarcodeSvg,
   encodeCode128B,
+  openPrintLabelsWindow,
   resolveLabelFormat,
   sanitizeItemCode
-} from "../js/barcode.js?v=2.2.1";
+} from "../js/barcode.js?v=2.2.2";
+import { openBeritaAcaraPrintWindow } from "../js/report-print.js?v=2.2.2";
 
 // Independent GF(256) (poly 0x11D) helper for Reed-Solomon syndrome verification
 const GF_EXP = new Uint8Array(512);
@@ -174,4 +176,105 @@ test("resolveLabelFormat selects QR for long codes in auto mode and respects exp
   assert.equal(resolveLabelFormat("DP-AP-FG-2101TV+RBY-BL-005", "auto"), "qr");
   assert.equal(resolveLabelFormat("ITM-001", "qr"), "qr");
   assert.equal(resolveLabelFormat("DP-AP-FG-2101TV+RBY-BL-005", "code128"), "code128");
+});
+
+function createFakePopup() {
+  const listeners = new Map();
+  let writtenHtml = "";
+  let opened = false;
+  let closedDoc = false;
+  let printed = 0;
+  let closedWin = 0;
+  let focused = 0;
+
+  const win = {
+    document: {
+      open() { opened = true; },
+      write(html) { writtenHtml += html; },
+      close() { closedDoc = true; },
+      getElementById(id) {
+        if (!writtenHtml.includes(`id="${id}"`)) return null;
+        return {
+          addEventListener(type, fn) {
+            listeners.set(`${id}:${type}`, fn);
+          }
+        };
+      }
+    },
+    print() { printed += 1; },
+    close() { closedWin += 1; },
+    focus() { focused += 1; }
+  };
+
+  return {
+    win,
+    listeners,
+    getHtml: () => writtenHtml,
+    stats: () => ({ opened, closedDoc, printed, closedWin, focused })
+  };
+}
+
+test("print popups avoid inline handlers and wire Tutup/Cetak buttons via addEventListener", () => {
+  const prevWindow = globalThis.window;
+  try {
+    // 1. Berita Acara print window
+    const popup1 = createFakePopup();
+    globalThis.window = { open: () => popup1.win };
+    openBeritaAcaraPrintWindow(
+      {
+        title: "Des 26",
+        status: "SELESAI",
+        sessionDate: "2026-12-29",
+        warehouse: "DPIL",
+        picCounter: "Fandi",
+        picChecker: "Andi",
+        createdByEmail: "picdpil01@gmail.com"
+      },
+      [
+        {
+          itemCode: "ITM-001",
+          description: "Sample",
+          um: "PCS",
+          gudang: "DPIL",
+          location: "PFG",
+          systemQty: 0,
+          actualQty: 3
+        }
+      ],
+      "Gudang Utama"
+    );
+
+    const html1 = popup1.getHtml();
+    assert.ok(!/\bonclick\s*=/i.test(html1), "Berita Acara HTML must not contain inline onclick");
+    assert.ok(popup1.stats().opened && popup1.stats().closedDoc);
+    assert.equal(popup1.stats().focused, 1);
+    assert.ok(popup1.listeners.has("btn-close-report:click"));
+    assert.ok(popup1.listeners.has("btn-print-report:click"));
+
+    popup1.listeners.get("btn-print-report:click")();
+    assert.equal(popup1.stats().printed, 1);
+    assert.equal(popup1.stats().focused, 2);
+
+    popup1.listeners.get("btn-close-report:click")();
+    assert.equal(popup1.stats().closedWin, 1);
+
+    // 2. Barcode labels print window
+    const popup2 = createFakePopup();
+    globalThis.window = { open: () => popup2.win };
+    openPrintLabelsWindow([
+      { itemCode: "ITM-001", description: "Sample", um: "PCS", gudang: "DPIL", location: "PFG" }
+    ]);
+
+    const html2 = popup2.getHtml();
+    assert.ok(!/\bonclick\s*=/i.test(html2), "Label print HTML must not contain inline onclick");
+    assert.ok(popup2.stats().opened && popup2.stats().closedDoc);
+    assert.equal(popup2.stats().focused, 1);
+    assert.ok(popup2.listeners.has("btn-print-labels:click"));
+
+    popup2.listeners.get("btn-print-labels:click")();
+    assert.equal(popup2.stats().printed, 1);
+    assert.equal(popup2.stats().focused, 2);
+  } finally {
+    globalThis.window = prevWindow;
+  }
 });

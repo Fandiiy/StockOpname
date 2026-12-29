@@ -1,13 +1,13 @@
 /**
- * Service Worker for StokOpname Web Admin (v2.2.1).
+ * Service Worker for StokOpname Web Admin (v2.2.2).
  * Caches only same-origin static app shell files so Firebase Auth/Firestore
  * real-time streams and SheetJS SRI remain untouched and always accurate.
  */
-const CACHE_NAME = "stokopname-web-v2.2.1";
+const CACHE_NAME = "stokopname-web-v2.2.2";
 const APP_SHELL = [
   "./",
   "./index.html",
-  "./styles.css?v=2.2.1",
+  "./styles.css?v=2.2.2",
   "./icon.svg",
   "./manifest.webmanifest"
 ];

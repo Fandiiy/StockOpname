@@ -3,8 +3,8 @@
  * - ISO/IEC 15417 Code 128 (Set B) with wider quiet zone (12 modules) & taller bars
  * - ISO/IEC 18004 QR Code (EC Level M) via qrcode.js for fast mobile scanning on long codes
  */
-import { buildQrSvg, encodeQrCode } from "./qrcode.js?v=2.2.1";
-import { esc, normalizeCustomerForItem } from "./utils.js?v=2.2.1";
+import { buildQrSvg, encodeQrCode } from "./qrcode.js?v=2.2.2";
+import { esc, normalizeCustomerForItem } from "./utils.js?v=2.2.2";
 
 const PATTERNS = [
   "212222", "222122", "222221", "121223", "121322", "131222", "122213", "122312",
@@ -221,6 +221,7 @@ export function openPrintLabelsWindow(
   const printCols = columns === 2 || columns === 3 ? columns : hasLongC128 ? 2 : 3;
 
   const cards = items.map((item) => buildLabelCardHtml(item, { showDetails, format })).join("");
+  win.document.open();
   win.document.write(`<!DOCTYPE html>
 <html lang="id">
 <head>
@@ -250,10 +251,20 @@ export function openPrintLabelsWindow(
     <div>
       <strong>${esc(title)}</strong> (${items.length} label • ${printCols} kolom)
     </div>
-    <button class="btn" onclick="window.print()">Cetak Sekarang</button>
+    <button type="button" class="btn" id="btn-print-labels">Cetak Sekarang</button>
   </div>
   <div class="grid">${cards}</div>
 </body>
 </html>`);
   win.document.close();
+
+  const printBtn = win.document.getElementById("btn-print-labels");
+  if (printBtn) {
+    printBtn.addEventListener("click", () => {
+      win.focus();
+      win.print();
+    });
+  }
+
+  win.focus();
 }
