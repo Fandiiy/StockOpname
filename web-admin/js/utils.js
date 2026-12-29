@@ -3,7 +3,7 @@
  * mirroring the Android app (QtyUtils, SearchMatcher, MasterItemKey, OpnameAggregations).
  */
 
-export const APP_VERSION = "2.2.0";
+export const APP_VERSION = "2.2.1";
 export const MAX_QTY = 1_000_000_000;
 export const EPSILON = 1e-4;
 export const DECIMAL_SCALE = 4;

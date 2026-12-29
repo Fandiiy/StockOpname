@@ -18,7 +18,7 @@ import {
   sanitizeRowsForExcel,
   summarizeByCustomer,
   summarizeByItem
-} from "./utils.js?v=2.2.0";
+} from "./utils.js?v=2.2.1";
 
 function requireXlsx() {
   if (!window.XLSX) {

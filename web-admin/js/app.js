@@ -7,7 +7,7 @@ import {
   buildLabelCardHtml,
   downloadBarcodeSvg,
   openPrintLabelsWindow
-} from "./barcode.js?v=2.2.0";
+} from "./barcode.js?v=2.2.1";
 import {
   downloadWorkspaceBackupJson,
   exportAllSessionsExcel,
@@ -15,7 +15,7 @@ import {
   exportMasterTemplateExcel,
   exportSessionExcel,
   parseMasterFile
-} from "./excel.js?v=2.2.0";
+} from "./excel.js?v=2.2.1";
 import {
   addMasterEntry,
   addUnlistedEntry,
@@ -55,7 +55,7 @@ import {
   updateOpnameEntry,
   updateOpnameSession,
   updateWorkspaceTitle
-} from "./firebase-service.js?v=2.2.0";
+} from "./firebase-service.js?v=2.2.1";
 import {
   closeModal,
   getModalRoot,
@@ -64,8 +64,8 @@ import {
   openTypedConfirmModal,
   setModalCloseHook,
   toast
-} from "./modals.js?v=2.2.0";
-import { openBeritaAcaraPrintWindow } from "./report-print.js?v=2.2.0";
+} from "./modals.js?v=2.2.1";
+import { openBeritaAcaraPrintWindow } from "./report-print.js?v=2.2.1";
 import {
   getSortedFilteredMasterItems,
   renderAppShell,
@@ -76,7 +76,7 @@ import {
   renderMasterView,
   renderMembersView,
   renderReportsSyncView
-} from "./ui-views.js?v=2.2.0";
+} from "./ui-views.js?v=2.2.1";
 import {
   clampQty,
   debounce,
@@ -90,7 +90,7 @@ import {
   runWithConcurrency,
   summarizeByItem,
   todayIsoDate
-} from "./utils.js?v=2.2.0";
+} from "./utils.js?v=2.2.1";
 
 const appRoot = document.getElementById("app");
 const modalRoot = getModalRoot();
@@ -1189,8 +1189,14 @@ function openScannerModal() {
           ? `
             <div style="border-top:1px solid var(--border);padding-top:10px;display:flex;flex-direction:column;gap:8px;">
               <div class="toolbar">
-                <button type="button" class="btn btn-sm" id="sc-cam-btn">Aktifkan Kamera</button>
-                <span class="helper-text">${hasBarcodeDetector ? "Deteksi barcode kamera didukung di browser ini." : "Browser ini belum mendukung BarcodeDetector; gunakan scanner USB/ketik manual."}</span>
+                <button type="button" class="btn btn-sm" id="sc-cam-btn">Aktifkan Kamera (HD)</button>
+                <button type="button" class="btn btn-sm" id="sc-torch-btn" style="display:none;">Senter</button>
+                <select class="select" id="sc-zoom-sel" style="display:none;width:auto;" aria-label="Zoom kamera">
+                  <option value="1">Zoom 1×</option>
+                  <option value="1.5">Zoom 1.5×</option>
+                  <option value="2">Zoom 2×</option>
+                </select>
+                <span class="helper-text">${hasBarcodeDetector ? "Mendukung QR Code & Code 128 (resolusi HD 720p)." : "Browser ini belum mendukung BarcodeDetector; gunakan scanner USB/ketik manual."}</span>
               </div>
               <video id="sc-video" class="scanner-video" style="display:none;" playsinline muted></video>
             </div>
@@ -1270,15 +1276,56 @@ function openScannerModal() {
   });
 
   const camBtn = document.getElementById("sc-cam-btn");
+  const torchBtn = document.getElementById("sc-torch-btn");
+  const zoomSel = document.getElementById("sc-zoom-sel");
   const videoEl = document.getElementById("sc-video");
+  let activeTrack = null;
+  let torchOn = false;
+
+  torchBtn?.addEventListener("click", async () => {
+    if (!activeTrack) return;
+    torchOn = !torchOn;
+    try {
+      await activeTrack.applyConstraints({ advanced: [{ torch: torchOn }] });
+      torchBtn.textContent = torchOn ? "Matikan Senter" : "Senter";
+    } catch {
+      torchOn = !torchOn;
+      toast("Senter tidak didukung pada kamera ini.", "warning");
+    }
+  });
+
+  zoomSel?.addEventListener("change", async (e) => {
+    if (!activeTrack) return;
+    const desired = Number(e.target.value || 1);
+    try {
+      const caps = activeTrack.getCapabilities?.() || {};
+      const minZ = caps.zoom?.min ?? 1;
+      const maxZ = caps.zoom?.max ?? 1;
+      const clamped = Math.min(maxZ, Math.max(minZ, desired));
+      await activeTrack.applyConstraints({ advanced: [{ zoom: clamped }] });
+    } catch {
+      toast("Zoom kamera tidak didukung pada perangkat ini.", "warning");
+    }
+  });
+
   camBtn?.addEventListener("click", async () => {
     if (activeCameraStream) {
       stopCameraScanner();
+      activeTrack = null;
+      torchOn = false;
       if (videoEl) {
         videoEl.srcObject = null;
         videoEl.style.display = "none";
       }
-      camBtn.textContent = "Aktifkan Kamera";
+      if (torchBtn) {
+        torchBtn.style.display = "none";
+        torchBtn.textContent = "Senter";
+      }
+      if (zoomSel) {
+        zoomSel.style.display = "none";
+        zoomSel.value = "1";
+      }
+      camBtn.textContent = "Aktifkan Kamera (HD)";
       return;
     }
     if (!hasBarcodeDetector) {
@@ -1286,16 +1333,33 @@ function openScannerModal() {
       return;
     }
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: "environment",
+          width: { ideal: 1280 },
+          height: { ideal: 720 }
+        }
+      });
       activeCameraStream = stream;
       activeScanLoop = true;
+      activeTrack = stream.getVideoTracks()[0] || null;
       videoEl.srcObject = stream;
       videoEl.style.display = "block";
       await videoEl.play();
       camBtn.textContent = "Matikan Kamera";
 
+      // Enable continuous autofocus, torch & zoom controls when hardware supports them
+      if (activeTrack && typeof activeTrack.getCapabilities === "function") {
+        const caps = activeTrack.getCapabilities() || {};
+        if (Array.isArray(caps.focusMode) && caps.focusMode.includes("continuous")) {
+          activeTrack.applyConstraints({ advanced: [{ focusMode: "continuous" }] }).catch(() => {});
+        }
+        if (caps.torch && torchBtn) torchBtn.style.display = "";
+        if (caps.zoom && caps.zoom.max > 1 && zoomSel) zoomSel.style.display = "";
+      }
+
       const detector = new window.BarcodeDetector({
-        formats: ["code_128", "code_39", "ean_13", "ean_8", "qr_code", "upc_a", "upc_e"]
+        formats: ["qr_code", "code_128", "code_39", "ean_13", "ean_8", "upc_a", "upc_e", "itf"]
       });
       let lastScanned = "";
       let lastAt = 0;
@@ -1317,7 +1381,7 @@ function openScannerModal() {
         } catch {
           // ignore transient detect errors
         }
-        if (activeScanLoop) setTimeout(tick, 320);
+        if (activeScanLoop) setTimeout(tick, 220);
       };
       tick();
     } catch (err) {
@@ -1328,13 +1392,36 @@ function openScannerModal() {
 
 function openBarcodeLabelModal(item) {
   let showDetails = true;
+  let format = "auto";
+  const renderPreview = () => {
+    const el = document.getElementById("bl-preview");
+    if (el) el.innerHTML = buildLabelCardHtml(item, { showDetails, format });
+  };
   openModal({
-    title: "Label Barcode Code 128",
+    title: "Label Barcode / QR Code",
     bodyHtml: `
-      <div id="bl-preview">${buildLabelCardHtml(item, { showDetails })}</div>
+      <div id="bl-preview">${buildLabelCardHtml(item, { showDetails, format })}</div>
+      <div class="field-row">
+        <div class="field">
+          <label>Format Label</label>
+          <select class="select" id="bl-format">
+            <option value="auto" selected>Otomatis (QR untuk kode ≥15 karakter)</option>
+            <option value="qr">QR Code (Paling mudah discan HP)</option>
+            <option value="code128">Code 128 (Garis 1D klasik)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>Kolom Cetak</label>
+          <select class="select" id="bl-cols">
+            <option value="0" selected>Otomatis (2 kolom jika kode panjang)</option>
+            <option value="2">2 Kolom (Lebar &amp; tajam)</option>
+            <option value="3">3 Kolom (Ringkas)</option>
+          </select>
+        </div>
+      </div>
       <label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer;">
         <input type="checkbox" id="bl-details" checked />
-        <span>Tampilkan deskripsi, U/M, gudang &amp; lokasi di label</span>
+        <span>Tampilkan deskripsi, U/M, gudang, lokasi &amp; customer (DPIL+MFG)</span>
       </label>
     `,
     footerHtml: `
@@ -1344,21 +1431,75 @@ function openBarcodeLabelModal(item) {
     `
   });
 
+  document.getElementById("bl-format")?.addEventListener("change", (e) => {
+    format = e.target.value;
+    renderPreview();
+  });
   document.getElementById("bl-details")?.addEventListener("change", (e) => {
     showDetails = e.target.checked;
-    document.getElementById("bl-preview").innerHTML = buildLabelCardHtml(item, { showDetails });
+    renderPreview();
   });
   document.getElementById("bl-svg-btn")?.addEventListener("click", () => {
     try {
-      downloadBarcodeSvg(item, { showDetails });
-      toast("File SVG barcode diunduh.", "success");
+      downloadBarcodeSvg(item, { showDetails, format });
+      toast("File SVG label berhasil diunduh.", "success");
     } catch (err) {
       toast(err.message || "Gagal mengunduh SVG.", "error");
     }
   });
   document.getElementById("bl-print-btn")?.addEventListener("click", () => {
     try {
-      openPrintLabelsWindow([item], { showDetails, title: `Label ${item.itemCode}` });
+      const columns = Number(document.getElementById("bl-cols")?.value || 0);
+      openPrintLabelsWindow([item], { showDetails, format, columns, title: `Label ${item.itemCode}` });
+    } catch (err) {
+      toast(err.message || "Gagal membuka jendela cetak.", "error");
+    }
+  });
+}
+
+function openBatchPrintLabelsModal(items, title) {
+  openModal({
+    title: `Opsi Cetak Label (${items.length} item)`,
+    bodyHtml: `
+      <div class="hint-box">
+        Untuk <strong>Item Code panjang (≥15 karakter)</strong>, gunakan format <strong>Otomatis</strong> atau <strong>QR Code</strong> agar kamera HP &amp; scanner jauh lebih cepat membaca.
+      </div>
+      <div class="field-row">
+        <div class="field">
+          <label>Format Label</label>
+          <select class="select" id="bpl-format">
+            <option value="auto" selected>Otomatis (QR untuk kode ≥15 karakter)</option>
+            <option value="qr">QR Code (Semua item)</option>
+            <option value="code128">Code 128 (Semua item)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>Kolom per Baris</label>
+          <select class="select" id="bpl-cols">
+            <option value="0" selected>Otomatis (2 kolom jika kode panjang)</option>
+            <option value="2">2 Kolom (Lebar &amp; mudah discan)</option>
+            <option value="3">3 Kolom (Lebih hemat kertas)</option>
+          </select>
+        </div>
+      </div>
+      <label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer;">
+        <input type="checkbox" id="bpl-details" checked />
+        <span>Tampilkan deskripsi, U/M, gudang, lokasi &amp; customer (DPIL+MFG)</span>
+      </label>
+    `,
+    footerHtml: `
+      <button class="btn" data-modal-close>Batal</button>
+      <button class="btn btn-primary" id="bpl-go-btn">Buka Halaman Cetak</button>
+    `
+  });
+
+  document.getElementById("bpl-go-btn")?.addEventListener("click", () => {
+    const format = document.getElementById("bpl-format")?.value || "auto";
+    const columns = Number(document.getElementById("bpl-cols")?.value || 0);
+    const showDetails = Boolean(document.getElementById("bpl-details")?.checked);
+    try {
+      openPrintLabelsWindow(items, { showDetails, format, columns, title });
+      closeModal();
     } catch (err) {
       toast(err.message || "Gagal membuka jendela cetak.", "error");
     }
@@ -2024,12 +2165,12 @@ document.addEventListener("click", async (e) => {
       case "print-filtered-labels": {
         const items = getFilteredMasterItems();
         if (items.length === 0) return;
-        openPrintLabelsWindow(items, { showDetails: true, title: `Label Barcode (${items.length} item filter)` });
+        openBatchPrintLabelsModal(items, `Label Barcode (${items.length} item filter)`);
         break;
       }
       case "print-all-labels": {
         if (state.masterItems.length === 0) return;
-        openPrintLabelsWindow(state.masterItems, { showDetails: true, title: `Semua Label Barcode (${state.masterItems.length})` });
+        openBatchPrintLabelsModal(state.masterItems, `Semua Label Barcode (${state.masterItems.length})`);
         break;
       }
       case "finish-session": {

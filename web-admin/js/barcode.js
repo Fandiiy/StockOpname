@@ -1,8 +1,10 @@
 /**
- * Pure-JS ISO/IEC 15417 Code 128 (Set B) barcode encoder & crisp SVG label renderer.
- * Mirrors Android's BarcodeGenerator.kt 1:1 so printed web labels scan identically.
+ * Pure-JS barcode label renderer supporting:
+ * - ISO/IEC 15417 Code 128 (Set B) with wider quiet zone (12 modules) & taller bars
+ * - ISO/IEC 18004 QR Code (EC Level M) via qrcode.js for fast mobile scanning on long codes
  */
-import { esc } from "./utils.js?v=2.2.0";
+import { buildQrSvg, encodeQrCode } from "./qrcode.js?v=2.2.1";
+import { esc, normalizeCustomerForItem } from "./utils.js?v=2.2.1";
 
 const PATTERNS = [
   "212222", "222122", "222221", "121223", "121322", "131222", "122213", "122312",
@@ -23,7 +25,8 @@ const PATTERNS = [
 
 const START_CODE_B = 104;
 const STOP_CODE = 106;
-const QUIET_ZONE_MODULES = 10;
+export const QUIET_ZONE_MODULES = 12;
+export const AUTO_QR_MIN_LENGTH = 15;
 
 export function sanitizeItemCode(raw) {
   return String(raw ?? "")
@@ -35,6 +38,19 @@ export function sanitizeItemCode(raw) {
     })
     .join("")
     .slice(0, 64);
+}
+
+/**
+ * Resolves effective label symbology:
+ * - "qr" -> QR Code
+ * - "code128" -> Code 128 Set B
+ * - "auto" -> QR Code for codes >= 15 chars (denser 1D bars hurt phone scans), Code 128 otherwise
+ */
+export function resolveLabelFormat(rawText, requestedFormat = "auto") {
+  if (requestedFormat === "qr") return "qr";
+  if (requestedFormat === "code128") return "code128";
+  const clean = sanitizeItemCode(rawText);
+  return clean.length >= AUTO_QR_MIN_LENGTH ? "qr" : "code128";
 }
 
 export function encodeCode128B(rawText) {
@@ -66,81 +82,145 @@ export function encodeCode128B(rawText) {
   return { rects, totalWidth: cursor + QUIET_ZONE_MODULES, text };
 }
 
-export function buildBarcodeSvg(itemCode, { barHeight = 68, moduleWidth = 2 } = {}) {
+export function buildBarcodeSvg(itemCode, { barHeight = 84, moduleWidth = 2 } = {}) {
   const encoded = encodeCode128B(itemCode);
   if (!encoded) {
     return `<div class="helper-text" style="text-align:center;padding:16px;">Kode barang tidak valid untuk Code 128.</div>`;
   }
-  const svgWidth = encoded.totalWidth * moduleWidth;
+  const intModule = Math.max(2, Math.round(moduleWidth));
+  const svgWidth = encoded.totalWidth * intModule;
   const rectsXml = encoded.rects
-    .map((r) => `<rect x="${r.x * moduleWidth}" y="0" width="${r.w * moduleWidth}" height="${barHeight}" fill="#000000"/>`)
+    .map((r) => `<rect x="${r.x * intModule}" y="0" width="${r.w * intModule}" height="${barHeight}" fill="#000000"/>`)
     .join("");
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${svgWidth} ${barHeight}" width="100%" height="${barHeight}" role="img" aria-label="Barcode ${esc(encoded.text)}" style="max-width:100%;height:auto;display:block;background:#ffffff;shape-rendering:crispEdges;">${rectsXml}</svg>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${svgWidth} ${barHeight}" width="100%" height="${barHeight}" role="img" aria-label="Barcode ${esc(encoded.text)}" style="max-width:100%;height:auto;display:block;background:#ffffff;shape-rendering:crispEdges;"><rect width="${svgWidth}" height="${barHeight}" fill="#ffffff"/>${rectsXml}</svg>`;
 }
 
-export function buildLabelCardHtml(item, { showDetails = true } = {}) {
+export function buildLabelCardHtml(item, { showDetails = true, format = "auto" } = {}) {
   const code = sanitizeItemCode(item.itemCode);
+  const resolved = resolveLabelFormat(code, format);
   const metaParts = [];
   if (item.um) metaParts.push(`U/M: ${item.um}`);
   if (item.location) metaParts.push(`Loc: ${item.location}`);
   if (item.gudang) metaParts.push(`Gdg: ${item.gudang}`);
+  const cust = normalizeCustomerForItem(item.gudang, item.location, item.customer);
+  if (cust) metaParts.push(`Cust: ${cust}`);
+
+  const graphicHtml =
+    resolved === "qr"
+      ? buildQrSvg(code, { moduleSize: 4, quietZone: 4, displaySize: 132 })
+      : buildBarcodeSvg(code, { barHeight: 84, moduleWidth: 2 });
+
+  const formatTag = resolved === "qr" ? "QR" : "C128";
 
   return `
-    <div class="barcode-label-card">
+    <div class="barcode-label-card ${resolved === "qr" ? "is-qr" : "is-c128"}">
       ${showDetails && item.description ? `<div class="bl-desc">${esc(item.description)}</div>` : ""}
       ${showDetails && metaParts.length ? `<div class="bl-meta">${esc(metaParts.join(" • "))}</div>` : ""}
-      <div class="bl-svg">${buildBarcodeSvg(code)}</div>
-      <div class="bl-code mono">${esc(code || "-")}</div>
+      <div class="bl-svg">${graphicHtml}</div>
+      <div class="bl-code mono">${esc(code || "-")} <span class="bl-fmt">${formatTag}</span></div>
     </div>
   `;
 }
 
-export function downloadBarcodeSvg(item, { showDetails = true } = {}) {
-  const encoded = encodeCode128B(item.itemCode);
-  if (!encoded) throw new Error("Item Code tidak valid untuk dibuat barcode.");
-  const moduleWidth = 3;
-  const barHeight = 96;
-  const svgWidth = Math.max(360, encoded.totalWidth * moduleWidth);
-  const offsetX = Math.floor((svgWidth - encoded.totalWidth * moduleWidth) / 2);
-  const headerHeight = showDetails ? 56 : 16;
-  const footerHeight = 40;
-  const totalHeight = headerHeight + barHeight + footerHeight;
-
-  const rectsXml = encoded.rects
-    .map((r) => `<rect x="${offsetX + r.x * moduleWidth}" y="${headerHeight}" width="${r.w * moduleWidth}" height="${barHeight}" fill="#000"/>`)
-    .join("");
+export function downloadBarcodeSvg(item, { showDetails = true, format = "auto" } = {}) {
+  const code = sanitizeItemCode(item.itemCode);
+  if (!code) throw new Error("Item Code tidak valid untuk dibuat label.");
+  const resolved = resolveLabelFormat(code, format);
+  const cust = normalizeCustomerForItem(item.gudang, item.location, item.customer);
   const meta = [
     item.um ? `U/M: ${item.um}` : "",
     item.location ? `Loc: ${item.location}` : "",
-    item.gudang ? `Gdg: ${item.gudang}` : ""
+    item.gudang ? `Gdg: ${item.gudang}` : "",
+    cust ? `Cust: ${cust}` : ""
   ].filter(Boolean).join(" • ");
 
-  const svg = `<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="${svgWidth}" height="${totalHeight}" viewBox="0 0 ${svgWidth} ${totalHeight}">
+  let svg = "";
+  let prefix = "Barcode";
+
+  if (resolved === "qr") {
+    const qr = encodeQrCode(code);
+    if (!qr) throw new Error("Item Code tidak valid untuk dibuat QR Code.");
+    prefix = "QR";
+    const moduleSize = 6;
+    const quietZone = 4;
+    const qrPx = (qr.size + quietZone * 2) * moduleSize;
+    const svgWidth = Math.max(360, qrPx + 48);
+    const offsetX = Math.floor((svgWidth - qrPx) / 2);
+    const headerHeight = showDetails ? 56 : 16;
+    const footerHeight = 44;
+    const totalHeight = headerHeight + qrPx + footerHeight;
+    const parts = [];
+    for (let r = 0; r < qr.size; r++) {
+      let c = 0;
+      while (c < qr.size) {
+        if (qr.modules[r][c] === 1) {
+          const start = c;
+          while (c < qr.size && qr.modules[r][c] === 1) c++;
+          parts.push(`<rect x="${offsetX + (start + quietZone) * moduleSize}" y="${headerHeight + (r + quietZone) * moduleSize}" width="${(c - start) * moduleSize}" height="${moduleSize}" fill="#000"/>`);
+        } else {
+          c++;
+        }
+      }
+    }
+    svg = `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="${svgWidth}" height="${totalHeight}" viewBox="0 0 ${svgWidth} ${totalHeight}" shape-rendering="crispEdges">
+  <rect width="${svgWidth}" height="${totalHeight}" fill="#ffffff"/>
+  ${showDetails && item.description ? `<text x="${svgWidth / 2}" y="24" font-family="Inter, Arial, sans-serif" font-size="16" font-weight="700" fill="#0f172a" text-anchor="middle">${esc(item.description)}</text>` : ""}
+  ${showDetails && meta ? `<text x="${svgWidth / 2}" y="44" font-family="Inter, Arial, sans-serif" font-size="12" fill="#475569" text-anchor="middle">${esc(meta)}</text>` : ""}
+  ${parts.join("")}
+  <text x="${svgWidth / 2}" y="${headerHeight + qrPx + 28}" font-family="JetBrains Mono, monospace" font-size="17" font-weight="700" fill="#0f172a" text-anchor="middle">${esc(qr.text)}</text>
+</svg>`;
+  } else {
+    const encoded = encodeCode128B(code);
+    if (!encoded) throw new Error("Item Code tidak valid untuk dibuat barcode.");
+    const moduleWidth = 3;
+    const barHeight = 112;
+    const svgWidth = Math.max(420, encoded.totalWidth * moduleWidth);
+    const offsetX = Math.floor((svgWidth - encoded.totalWidth * moduleWidth) / 2);
+    const headerHeight = showDetails ? 56 : 16;
+    const footerHeight = 42;
+    const totalHeight = headerHeight + barHeight + footerHeight;
+    const rectsXml = encoded.rects
+      .map((r) => `<rect x="${offsetX + r.x * moduleWidth}" y="${headerHeight}" width="${r.w * moduleWidth}" height="${barHeight}" fill="#000"/>`)
+      .join("");
+    svg = `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="${svgWidth}" height="${totalHeight}" viewBox="0 0 ${svgWidth} ${totalHeight}" shape-rendering="crispEdges">
   <rect width="${svgWidth}" height="${totalHeight}" fill="#ffffff"/>
   ${showDetails && item.description ? `<text x="${svgWidth / 2}" y="24" font-family="Inter, Arial, sans-serif" font-size="16" font-weight="700" fill="#0f172a" text-anchor="middle">${esc(item.description)}</text>` : ""}
   ${showDetails && meta ? `<text x="${svgWidth / 2}" y="44" font-family="Inter, Arial, sans-serif" font-size="12" fill="#475569" text-anchor="middle">${esc(meta)}</text>` : ""}
   ${rectsXml}
-  <text x="${svgWidth / 2}" y="${headerHeight + barHeight + 26}" font-family="JetBrains Mono, monospace" font-size="18" font-weight="700" fill="#0f172a" text-anchor="middle">${esc(encoded.text)}</text>
+  <text x="${svgWidth / 2}" y="${headerHeight + barHeight + 28}" font-family="JetBrains Mono, monospace" font-size="18" font-weight="700" fill="#0f172a" text-anchor="middle">${esc(encoded.text)}</text>
 </svg>`;
+  }
 
   const blob = new Blob([svg], { type: "image/svg+xml;charset=utf-8" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = `Barcode_${encoded.text.replace(/[^a-zA-Z0-9_-]+/g, "_")}.svg`;
+  a.download = `${prefix}_${code.replace(/[^a-zA-Z0-9_-]+/g, "_")}.svg`;
   document.body.appendChild(a);
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export function openPrintLabelsWindow(items, { showDetails = true, title = "Label Barcode StokOpname" } = {}) {
-  const win = window.open("", "_blank", "width=900,height=700");
+export function openPrintLabelsWindow(
+  items,
+  { showDetails = true, title = "Label Barcode StokOpname", format = "auto", columns = 0 } = {}
+) {
+  const win = window.open("", "_blank", "width=960,height=720");
   if (!win) {
     throw new Error("Popup diblokir oleh browser. Izinkan popup untuk mencetak label.");
   }
-  const cards = items.map((item) => buildLabelCardHtml(item, { showDetails })).join("");
+
+  // Smart default: use 2 wide columns when any Code 128 label has a long code (>= 15 chars)
+  const hasLongC128 = items.some((it) => {
+    const code = sanitizeItemCode(it.itemCode);
+    return resolveLabelFormat(code, format) === "code128" && code.length >= AUTO_QR_MIN_LENGTH;
+  });
+  const printCols = columns === 2 || columns === 3 ? columns : hasLongC128 ? 2 : 3;
+
+  const cards = items.map((item) => buildLabelCardHtml(item, { showDetails, format })).join("");
   win.document.write(`<!DOCTYPE html>
 <html lang="id">
 <head>
@@ -148,24 +228,28 @@ export function openPrintLabelsWindow(items, { showDetails = true, title = "Labe
   <title>${esc(title)}</title>
   <style>
     body { margin: 16px; font-family: Inter, Arial, sans-serif; color: #0f172a; background: #fff; }
-    .toolbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; padding-bottom: 12px; border-bottom: 1px solid #e2e8f0; }
-    .btn { padding: 8px 16px; border: 1px solid #1d4ed8; background: #1d4ed8; color: #fff; border-radius: 8px; font-weight: 700; cursor: pointer; }
-    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; }
-    .barcode-label-card { border: 1px solid #cbd5e1; border-radius: 10px; padding: 12px; text-align: center; page-break-inside: avoid; break-inside: avoid; background: #fff; }
+    .toolbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; padding-bottom: 12px; border-bottom: 1px solid #e2e8f0; }
+    .btn { padding: 8px 16px; border: 1px solid #0f766e; background: #0f766e; color: #fff; border-radius: 8px; font-weight: 700; cursor: pointer; }
+    .grid { display: grid; grid-template-columns: repeat(${printCols}, minmax(0, 1fr)); gap: 12px; }
+    .barcode-label-card { border: 1px solid #cbd5e1; border-radius: 10px; padding: 14px 12px; text-align: center; page-break-inside: avoid; break-inside: avoid; background: #fff; }
     .bl-desc { font-size: 12px; font-weight: 700; margin-bottom: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .bl-meta { font-size: 10px; color: #475569; margin-bottom: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .bl-svg { margin: 4px 0; }
-    .bl-code { font-family: monospace; font-size: 13px; font-weight: 700; letter-spacing: 0.04em; margin-top: 4px; }
+    .bl-meta { font-size: 10px; color: #475569; margin-bottom: 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .bl-svg { margin: 4px auto; padding: 4px 6px; background: #fff; }
+    .bl-code { font-family: monospace; font-size: 12px; font-weight: 700; letter-spacing: 0.03em; margin-top: 6px; word-break: break-all; }
+    .bl-fmt { display: inline-block; font-size: 9px; font-weight: 700; color: #475569; border: 1px solid #cbd5e1; border-radius: 4px; padding: 0 4px; margin-left: 4px; vertical-align: middle; }
     @media print {
       .toolbar { display: none; }
       body { margin: 6mm; }
-      .grid { grid-template-columns: repeat(3, 1fr); gap: 8px; }
+      .grid { grid-template-columns: repeat(${printCols}, minmax(0, 1fr)); gap: 8px; }
+      .barcode-label-card { padding: 10px 8px; }
     }
   </style>
 </head>
 <body>
   <div class="toolbar">
-    <strong>${esc(title)} (${items.length} label)</strong>
+    <div>
+      <strong>${esc(title)}</strong> (${items.length} label • ${printCols} kolom)
+    </div>
     <button class="btn" onclick="window.print()">Cetak Sekarang</button>
   </div>
   <div class="grid">${cards}</div>
