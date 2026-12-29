@@ -8,7 +8,9 @@ import {
   GoogleAuthProvider,
   signInWithPopup,
   signOut,
-  onAuthStateChanged
+  onAuthStateChanged,
+  setPersistence,
+  inMemoryPersistence
 } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-auth.js";
 import {
   getFirestore,
@@ -117,6 +119,22 @@ export async function initFirebase(config) {
         appId: config.appId
       });
   auth = getAuth(app);
+  // Force login ulang setiap kali halaman web diakses:
+  // 1. Bersihkan sesi lama yang mungkin masih tersimpan di IndexedDB/localStorage.
+  // 2. Gunakan inMemoryPersistence agar sesi baru tidak pernah disimpan permanen di browser.
+  try {
+    if (typeof auth.authStateReady === "function") {
+      await auth.authStateReady();
+    }
+    await signOut(auth);
+  } catch (err) {
+    console.warn("Gagal membersihkan sesi auth lama:", err?.message || err);
+  }
+  try {
+    await setPersistence(auth, inMemoryPersistence);
+  } catch (err) {
+    console.warn("Gagal mengatur persistence auth ke memory:", err?.message || err);
+  }
 
   // Optional App Check (activates automatically once a reCAPTCHA v3 site key is configured)
   const siteKey = String(config.recaptchaSiteKey || "").trim();

@@ -3,7 +3,7 @@
  * Pre-caches same-origin versioned app shell files for fast repeat loads and
  * offline resilience while keeping Firebase Auth/Firestore streams live.
  */
-const CACHE_NAME = "stokopname-web-v2.2.4";
+const CACHE_NAME = "stokopname-web-v2.2.5";
 const APP_SHELL = [
   "./",
   "./index.html",
@@ -11,10 +11,10 @@ const APP_SHELL = [
   "./styles.css?v=2.2.4",
   "./icon.svg",
   "./manifest.webmanifest",
-  "./js/app.js?v=2.2.4",
+  "./js/app.js?v=2.2.5",
   "./js/barcode.js?v=2.2.2",
   "./js/excel.js?v=2.2.2",
-  "./js/firebase-service.js?v=2.2.2",
+  "./js/firebase-service.js?v=2.2.5",
   "./js/modals.js?v=2.2.2",
   "./js/qrcode.js?v=2.2.2",
   "./js/report-print.js?v=2.2.2",

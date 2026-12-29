@@ -55,7 +55,7 @@ import {
   updateOpnameEntry,
   updateOpnameSession,
   updateWorkspaceTitle
-} from "./firebase-service.js?v=2.2.2";
+} from "./firebase-service.js?v=2.2.5";
 import {
   closeModal,
   getModalRoot,
