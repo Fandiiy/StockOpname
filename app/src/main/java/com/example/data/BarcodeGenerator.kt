@@ -49,15 +49,47 @@ object BarcodeGenerator {
         "211214", "211232", "2331112"
     )
 
+    enum class LabelFormat(val label: String) {
+        AUTO("Auto"),
+        QR("QR Code"),
+        CODE128("Code 128")
+    }
+
     private const val START_CODE_B = 104
     private const val STOP_CODE = 106
-    private const val QUIET_ZONE_MODULES = 10
+    const val QUIET_ZONE_MODULES = 12
+    const val AUTO_QR_MIN_LENGTH = 15
 
     /**
      * Filters input to printable ASCII (32..126) valid for Code 128 Set B.
      */
     fun sanitizeItemCode(raw: String): String =
         raw.trim().filter { it.code in 32..126 }.take(64)
+
+    /**
+     * Resolves effective symbology:
+     * - AUTO picks QR Code for codes >= 15 chars (dense 1D bars hurt phone scans), Code 128 otherwise.
+     */
+    fun resolveLabelFormat(rawText: String, requested: LabelFormat = LabelFormat.AUTO): LabelFormat {
+        return when (requested) {
+            LabelFormat.QR -> LabelFormat.QR
+            LabelFormat.CODE128 -> LabelFormat.CODE128
+            LabelFormat.AUTO -> if (sanitizeItemCode(rawText).length >= AUTO_QR_MIN_LENGTH) {
+                LabelFormat.QR
+            } else {
+                LabelFormat.CODE128
+            }
+        }
+    }
+
+    /**
+     * Uses integer pixel module widths whenever space allows so printed bars never blur.
+     */
+    fun computeCrispModuleWidth(availableWidth: Float, moduleCount: Int): Float {
+        if (moduleCount <= 0) return 1f
+        val exact = availableWidth / moduleCount.toFloat()
+        return if (exact >= 1f) kotlin.math.floor(exact) else exact
+    }
 
     /**
      * Encodes the given text into a Boolean array of modules (true = black bar, false = white space),
@@ -104,8 +136,8 @@ object BarcodeGenerator {
     }
 
     /**
-     * Generates a crisp, high-resolution printable label Bitmap (white background, sharp bars,
-     * Item Code, optional Description / U/M / Location / Gudang).
+     * Generates a crisp, high-resolution printable label Bitmap (white background, sharp bars or QR,
+     * Item Code, optional Description / U/M / Location / Gudang / Customer DPIL+MFG).
      */
     fun renderLabelBitmap(
         itemCode: String,
@@ -113,14 +145,19 @@ object BarcodeGenerator {
         um: String = "",
         location: String = "",
         gudang: String = "",
+        customer: String = "",
         showDetails: Boolean = true,
+        format: LabelFormat = LabelFormat.AUTO,
         widthPx: Int = 1200,
-        heightPx: Int = if (showDetails) 640 else 440
+        heightPx: Int = if (showDetails) 680 else 480
     ): Bitmap? {
         val cleanCode = sanitizeItemCode(itemCode)
-        val modules = encodeCode128B(cleanCode) ?: return null
+        if (cleanCode.isEmpty()) return null
+        val resolved = resolveLabelFormat(cleanCode, format)
+        val normCustomer = AppConfig.normalizeCustomerForItem(gudang, location, customer)
 
-        val bitmap = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888)
+        val effectiveHeight = if (resolved == LabelFormat.QR) maxOf(heightPx, if (showDetails) 900 else 760) else heightPx
+        val bitmap = Bitmap.createBitmap(widthPx, effectiveHeight, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         canvas.drawColor(Color.WHITE)
 
@@ -131,7 +168,7 @@ object BarcodeGenerator {
             strokeWidth = 3f
         }
         canvas.drawRoundRect(
-            RectF(14f, 14f, widthPx - 14f, heightPx - 14f),
+            RectF(14f, 14f, widthPx - 14f, effectiveHeight - 14f),
             24f,
             24f,
             borderPaint
@@ -145,16 +182,16 @@ object BarcodeGenerator {
         }
         val metaPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#475569")
-            textSize = 26f
+            textSize = 25f
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
             textAlign = Paint.Align.CENTER
         }
         val codePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#0F172A")
-            textSize = 42f
+            textSize = 40f
             typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
             textAlign = Paint.Align.CENTER
-            letterSpacing = 0.08f
+            letterSpacing = 0.06f
         }
         val barPaint = Paint().apply {
             color = Color.BLACK
@@ -164,49 +201,67 @@ object BarcodeGenerator {
 
         val centerX = widthPx / 2f
         val barTop: Float
-        val barBottom: Float
+        val barBottom = effectiveHeight - 116f
 
         if (showDetails) {
-            val descText = description.trim().ifBlank { "LABEL BARANG" }.take(56)
+            val descText = fitTextToWidth(
+                description.trim().ifBlank { "LABEL BARANG" },
+                titlePaint,
+                widthPx - 96f
+            )
             canvas.drawText(descText, centerX, 82f, titlePaint)
 
             val metaParts = buildList {
                 if (um.isNotBlank()) add("U/M: $um")
-                if (location.isNotBlank()) add("Lokasi: $location")
-                if (gudang.isNotBlank()) add("Gudang: $gudang")
+                if (location.isNotBlank()) add("Loc: $location")
+                if (gudang.isNotBlank()) add("Gdg: $gudang")
+                if (normCustomer.isNotBlank()) add("Cust: $normCustomer")
             }
             if (metaParts.isNotEmpty()) {
-                canvas.drawText(metaParts.joinToString("   •   "), centerX, 126f, metaPaint)
+                val metaText = fitTextToWidth(metaParts.joinToString("  •  "), metaPaint, widthPx - 96f)
+                canvas.drawText(metaText, centerX, 126f, metaPaint)
                 barTop = 160f
             } else {
                 barTop = 128f
             }
-            barBottom = heightPx - 120f
         } else {
             barTop = 58f
-            barBottom = heightPx - 120f
         }
 
-        // Fit barcode crisply using integer module width so scanners read zero-blur edges
-        val availableWidth = widthPx - 96
-        val exactModuleWidth = availableWidth.toFloat() / modules.size.toFloat()
-        val moduleWidth = if (exactModuleWidth >= 2f) exactModuleWidth else exactModuleWidth
-        val startX = (widthPx - moduleWidth * modules.size) / 2f
+        if (resolved == LabelFormat.QR) {
+            val qr = QrCodeGenerator.encode(cleanCode) ?: return null
+            val availH = (barBottom - barTop).coerceAtLeast(120f)
+            val availW = (widthPx - 140f).coerceAtLeast(120f)
+            val totalModules = qr.size + QrCodeGenerator.DEFAULT_QUIET_ZONE * 2
+            val rawSize = minOf(availH, availW)
+            val intModule = kotlin.math.floor(rawSize / totalModules.toFloat()).coerceAtLeast(1f)
+            val qrSize = intModule * totalModules
+            val qrLeft = (widthPx - qrSize) / 2f
+            val qrTop = barTop + (availH - qrSize) / 2f
+            QrCodeGenerator.drawOnCanvas(canvas, qr, qrLeft, qrTop, qrSize)
+        } else {
+            val modules = encodeCode128B(cleanCode) ?: return null
+            val availableWidth = (widthPx - 96).toFloat()
+            val moduleWidth = computeCrispModuleWidth(availableWidth, modules.size)
+            val startX = (widthPx - moduleWidth * modules.size) / 2f
 
-        var i = 0
-        while (i < modules.size) {
-            if (modules[i]) {
-                val start = i
-                while (i < modules.size && modules[i]) i++
-                val left = startX + start * moduleWidth
-                val right = startX + i * moduleWidth
-                canvas.drawRect(left, barTop, right, barBottom, barPaint)
-            } else {
-                i++
+            var i = 0
+            while (i < modules.size) {
+                if (modules[i]) {
+                    val start = i
+                    while (i < modules.size && modules[i]) i++
+                    val left = startX + start * moduleWidth
+                    val right = startX + i * moduleWidth
+                    canvas.drawRect(left, barTop, right, barBottom, barPaint)
+                } else {
+                    i++
+                }
             }
         }
 
-        canvas.drawText(cleanCode, centerX, heightPx - 52f, codePaint)
+        val tag = if (resolved == LabelFormat.QR) "QR" else "C128"
+        val codeLabel = fitTextToWidth("$cleanCode  [$tag]", codePaint, widthPx - 96f)
+        canvas.drawText(codeLabel, centerX, effectiveHeight - 48f, codePaint)
         return bitmap
     }
 
@@ -216,13 +271,15 @@ object BarcodeGenerator {
         return out.toByteArray()
     }
 
-    fun suggestedPngFileName(itemCode: String): String {
+    fun suggestedPngFileName(itemCode: String, format: LabelFormat = LabelFormat.AUTO): String {
+        val resolved = resolveLabelFormat(itemCode, format)
+        val prefix = if (resolved == LabelFormat.QR) "QR" else "Barcode"
         val safe = itemCode
             .replace(Regex("[^a-zA-Z0-9\\-_]"), "_")
             .trim('_')
             .take(40)
-            .ifBlank { "barcode" }
-        return "Barcode_$safe.png"
+            .ifBlank { "label" }
+        return "${prefix}_$safe.png"
     }
 
     fun saveTempPng(context: Context, fileName: String, bytes: ByteArray): File {
@@ -324,28 +381,55 @@ object BarcodeGenerator {
         return "Barcode_MasterData_$stamp.zip"
     }
 
-    fun estimatedA4PageCount(itemCount: Int): Int {
+    fun resolvePdfColumns(
+        items: List<MasterItem>,
+        format: LabelFormat = LabelFormat.AUTO,
+        requestedColumns: Int = 0
+    ): Int {
+        if (requestedColumns == 2 || requestedColumns == 3) return requestedColumns
+        val hasLongC128 = items.any { item ->
+            val code = sanitizeItemCode(item.itemCode)
+            resolveLabelFormat(code, format) == LabelFormat.CODE128 && code.length >= AUTO_QR_MIN_LENGTH
+        }
+        return if (hasLongC128) 2 else 3
+    }
+
+    fun estimatedA4PageCount(itemCount: Int, columns: Int = 2): Int {
         if (itemCount <= 0) return 0
-        return (itemCount + LABELS_PER_PAGE - 1) / LABELS_PER_PAGE
+        val rows = if (columns == 3) 6 else ROWS_PER_PAGE
+        val perPage = (if (columns == 3) 3 else LABELS_PER_ROW) * rows
+        return (itemCount + perPage - 1) / perPage
     }
 
     /**
-     * Builds a crisp, vector-rendered A4 PDF sheet (2 columns x 5 rows = 10 labels per page)
-     * containing Code 128B barcodes for every encodable item in [items].
+     * Builds a crisp, vector-rendered A4 PDF sheet supporting QR Code, Code 128B, or Auto mode,
+     * with smart 2-column (wide for long Code 128) or 3-column layout and Customer (DPIL+MFG) metadata.
      */
     fun buildAllBarcodesPdfBytes(
         items: List<MasterItem>,
         showDetails: Boolean = true,
+        format: LabelFormat = LabelFormat.AUTO,
+        columns: Int = 0,
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }
     ): ByteArray {
         val encodable = items.mapNotNull { item ->
             val cleanCode = sanitizeItemCode(item.itemCode)
-            val modules = encodeCode128B(cleanCode) ?: return@mapNotNull null
-            Triple(item, cleanCode, modules)
+            if (cleanCode.isEmpty()) return@mapNotNull null
+            val resolved = resolveLabelFormat(cleanCode, format)
+            if (resolved == LabelFormat.QR) {
+                if (QrCodeGenerator.encode(cleanCode) == null) return@mapNotNull null
+            } else {
+                if (encodeCode128B(cleanCode) == null) return@mapNotNull null
+            }
+            Triple(item, cleanCode, resolved)
         }
         if (encodable.isEmpty()) {
-            throw IllegalArgumentException("Tidak ada Item Code valid untuk diubah menjadi barcode.")
+            throw IllegalArgumentException("Tidak ada Item Code valid untuk dibuat label.")
         }
+
+        val effectiveCols = resolvePdfColumns(encodable.map { it.first }, format, columns)
+        val effectiveRows = if (effectiveCols == 3) 6 else ROWS_PER_PAGE
+        val labelsPerPage = effectiveCols * effectiveRows
 
         val pageWidth = A4_WIDTH_PT
         val pageHeight = A4_HEIGHT_PT
@@ -353,12 +437,12 @@ object BarcodeGenerator {
         val headerHeight = 32f
         val marginTop = 18f + headerHeight
         val marginBottom = 20f
-        val colGap = 12f
-        val rowGap = 10f
-        val cellWidth = (pageWidth - marginX * 2f - colGap) / LABELS_PER_ROW.toFloat()
-        val cellHeight = (pageHeight - marginTop - marginBottom - rowGap * (ROWS_PER_PAGE - 1)) / ROWS_PER_PAGE.toFloat()
-        val totalPages = estimatedA4PageCount(encodable.size)
+        val colGap = 10f
+        val rowGap = 9f
+        val cellWidth = (pageWidth - marginX * 2f - colGap * (effectiveCols - 1)) / effectiveCols.toFloat()
+        val cellHeight = (pageHeight - marginTop - marginBottom - rowGap * (effectiveRows - 1)) / effectiveRows.toFloat()
         val totalItems = encodable.size
+        val totalPages = (totalItems + labelsPerPage - 1) / labelsPerPage
 
         val headerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#334155")
@@ -379,19 +463,19 @@ object BarcodeGenerator {
         }
         val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#0F172A")
-            textSize = 9.2f
+            textSize = if (effectiveCols == 3) 7.6f else 9.0f
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             textAlign = Paint.Align.CENTER
         }
         val metaPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#475569")
-            textSize = 7.4f
+            textSize = if (effectiveCols == 3) 6.3f else 7.3f
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
             textAlign = Paint.Align.CENTER
         }
         val codePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#0F172A")
-            textSize = 9.5f
+            textSize = if (effectiveCols == 3) 7.2f else 9.0f
             typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
             textAlign = Paint.Align.CENTER
         }
@@ -410,9 +494,13 @@ object BarcodeGenerator {
                 val canvas = page.canvas
                 canvas.drawColor(Color.WHITE)
 
-                // Page header
+                val modeTag = when (format) {
+                    LabelFormat.AUTO -> "Auto QR/C128"
+                    LabelFormat.QR -> "QR Code"
+                    LabelFormat.CODE128 -> "Code 128"
+                }
                 canvas.drawText(
-                    "StokOpname • Label Barcode Master Data ($totalItems item)",
+                    "StokOpname • Label $modeTag ($totalItems item • $effectiveCols kolom)",
                     marginX,
                     28f,
                     headerPaint
@@ -425,24 +513,24 @@ object BarcodeGenerator {
                 )
                 canvas.drawLine(marginX, 36f, pageWidth - marginX, 36f, borderPaint)
 
-                val startIdx = pageIndex * LABELS_PER_PAGE
-                val endIdx = minOf(startIdx + LABELS_PER_PAGE, totalItems)
+                val startIdx = pageIndex * labelsPerPage
+                val endIdx = minOf(startIdx + labelsPerPage, totalItems)
                 for (i in startIdx until endIdx) {
                     val slot = i - startIdx
-                    val col = slot % LABELS_PER_ROW
-                    val row = slot / LABELS_PER_ROW
+                    val col = slot % effectiveCols
+                    val row = slot / effectiveCols
                     val left = marginX + col * (cellWidth + colGap)
                     val top = marginTop + row * (cellHeight + rowGap)
                     val right = left + cellWidth
                     val bottom = top + cellHeight
                     val centerX = (left + right) / 2f
 
-                    val (item, cleanCode, modules) = encodable[i]
+                    val (item, cleanCode, resolved) = encodable[i]
                     canvas.drawRoundRect(RectF(left, top, right, bottom), 6f, 6f, borderPaint)
 
-                    val maxTextWidth = cellWidth - 16f
+                    val maxTextWidth = cellWidth - 12f
                     val barTop: Float
-                    val barBottom = bottom - 21f
+                    val barBottom = bottom - 18f
 
                     if (showDetails) {
                         val desc = fitTextToWidth(
@@ -450,47 +538,64 @@ object BarcodeGenerator {
                             titlePaint,
                             maxTextWidth
                         )
-                        canvas.drawText(desc, centerX, top + 16f, titlePaint)
+                        canvas.drawText(desc, centerX, top + 14f, titlePaint)
 
+                        val cust = AppConfig.normalizeCustomerForItem(item.gudang, item.location, item.customer)
                         val metaParts = buildList {
                             if (item.um.isNotBlank()) add("U/M: ${item.um}")
                             if (item.location.isNotBlank()) add("Loc: ${item.location}")
                             if (item.gudang.isNotBlank()) add("Gdg: ${item.gudang}")
+                            if (cust.isNotBlank()) add("Cust: $cust")
                         }
                         if (metaParts.isNotEmpty()) {
                             val meta = fitTextToWidth(metaParts.joinToString(" • "), metaPaint, maxTextWidth)
-                            canvas.drawText(meta, centerX, top + 27f, metaPaint)
-                            barTop = top + 34f
+                            canvas.drawText(meta, centerX, top + 24f, metaPaint)
+                            barTop = top + 30f
                         } else {
-                            barTop = top + 25f
+                            barTop = top + 21f
                         }
                     } else {
-                        barTop = top + 14f
+                        barTop = top + 10f
                     }
 
-                    // Crisp vector Code 128B bars
-                    val barAreaWidth = cellWidth - 20f
-                    val moduleWidth = barAreaWidth / modules.size.toFloat()
-                    val barsStartX = left + (cellWidth - moduleWidth * modules.size) / 2f
-                    var cursor = 0
-                    while (cursor < modules.size) {
-                        if (modules[cursor]) {
-                            val runStart = cursor
-                            while (cursor < modules.size && modules[cursor]) cursor++
-                            canvas.drawRect(
-                                barsStartX + runStart * moduleWidth,
-                                barTop,
-                                barsStartX + cursor * moduleWidth,
-                                barBottom,
-                                barPaint
-                            )
-                        } else {
-                            cursor++
+                    if (resolved == LabelFormat.QR) {
+                        val qr = QrCodeGenerator.encode(cleanCode)
+                        if (qr != null) {
+                            val availH = (barBottom - barTop).coerceAtLeast(36f)
+                            val availW = (cellWidth - 16f).coerceAtLeast(36f)
+                            val qrSize = minOf(availH, availW)
+                            val qrLeft = left + (cellWidth - qrSize) / 2f
+                            val qrTop = barTop + (availH - qrSize) / 2f
+                            QrCodeGenerator.drawOnCanvas(canvas, qr, qrLeft, qrTop, qrSize)
+                        }
+                    } else {
+                        val modules = encodeCode128B(cleanCode)
+                        if (modules != null) {
+                            val barAreaWidth = cellWidth - 16f
+                            val moduleWidth = barAreaWidth / modules.size.toFloat()
+                            val barsStartX = left + (cellWidth - moduleWidth * modules.size) / 2f
+                            var cursor = 0
+                            while (cursor < modules.size) {
+                                if (modules[cursor]) {
+                                    val runStart = cursor
+                                    while (cursor < modules.size && modules[cursor]) cursor++
+                                    canvas.drawRect(
+                                        barsStartX + runStart * moduleWidth,
+                                        barTop,
+                                        barsStartX + cursor * moduleWidth,
+                                        barBottom,
+                                        barPaint
+                                    )
+                                } else {
+                                    cursor++
+                                }
+                            }
                         }
                     }
 
-                    val codeLabel = fitTextToWidth(cleanCode, codePaint, maxTextWidth)
-                    canvas.drawText(codeLabel, centerX, bottom - 8f, codePaint)
+                    val tag = if (resolved == LabelFormat.QR) "QR" else "C128"
+                    val codeLabel = fitTextToWidth("$cleanCode [$tag]", codePaint, maxTextWidth)
+                    canvas.drawText(codeLabel, centerX, bottom - 6f, codePaint)
 
                     done += 1
                     onProgress(done, totalItems)
@@ -508,12 +613,13 @@ object BarcodeGenerator {
     }
 
     /**
-     * Packages individual high-res PNG barcode labels into a single ZIP archive.
+     * Packages individual high-res PNG barcode/QR labels into a single ZIP archive.
      * Recycles each temporary bitmap immediately to keep memory usage flat.
      */
     fun buildAllBarcodesZipBytes(
         items: List<MasterItem>,
         showDetails: Boolean = true,
+        format: LabelFormat = LabelFormat.AUTO,
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }
     ): ByteArray {
         val out = ByteArrayOutputStream()
@@ -525,20 +631,27 @@ object BarcodeGenerator {
             items.forEachIndexed { index, item ->
                 val cleanCode = sanitizeItemCode(item.itemCode)
                 if (cleanCode.isNotEmpty()) {
+                    val resolved = resolveLabelFormat(cleanCode, format)
                     val bmp = renderLabelBitmap(
                         itemCode = cleanCode,
                         description = item.description,
                         um = item.um,
                         location = item.location,
                         gudang = item.gudang,
+                        customer = item.customer,
                         showDetails = showDetails,
+                        format = resolved,
                         widthPx = 960,
-                        heightPx = if (showDetails) 512 else 360
+                        heightPx = if (resolved == LabelFormat.QR) {
+                            if (showDetails) 900 else 760
+                        } else {
+                            if (showDetails) 540 else 380
+                        }
                     )
                     if (bmp != null) {
                         try {
                             val pngBytes = bitmapToPngBytes(bmp)
-                            val entryName = uniqueZipFileName(cleanCode, usedNames)
+                            val entryName = uniqueZipFileName(cleanCode, resolved, usedNames)
                             zip.putNextEntry(java.util.zip.ZipEntry(entryName))
                             zip.write(pngBytes)
                             zip.closeEntry()
@@ -553,21 +666,26 @@ object BarcodeGenerator {
         }
 
         if (exportedCount == 0) {
-            throw IllegalArgumentException("Tidak ada Item Code valid untuk diubah menjadi barcode.")
+            throw IllegalArgumentException("Tidak ada Item Code valid untuk dibuat label.")
         }
         return out.toByteArray()
     }
 
-    private fun uniqueZipFileName(itemCode: String, usedNames: MutableSet<String>): String {
+    private fun uniqueZipFileName(
+        itemCode: String,
+        format: LabelFormat,
+        usedNames: MutableSet<String>
+    ): String {
+        val prefix = if (format == LabelFormat.QR) "QR" else "Barcode"
         val base = itemCode
             .replace(Regex("[^a-zA-Z0-9\\-_]"), "_")
             .trim('_')
             .take(40)
-            .ifBlank { "barcode" }
-        var candidate = "Barcode_$base.png"
+            .ifBlank { "label" }
+        var candidate = "${prefix}_$base.png"
         var suffix = 2
         while (!usedNames.add(candidate.lowercase())) {
-            candidate = "Barcode_${base}_$suffix.png"
+            candidate = "${prefix}_${base}_$suffix.png"
             suffix += 1
         }
         return candidate

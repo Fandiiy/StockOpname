@@ -67,6 +67,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -79,6 +80,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.AppConfig
 import com.example.data.MasterItem
 import com.example.data.MasterItemDraft
 import com.example.data.OpnameAggregations
@@ -93,6 +95,7 @@ import com.example.data.UiState
 import com.example.data.UnlistedItemDraft
 import com.example.ui.components.CountInputDialog
 import com.example.ui.components.DateFormatUtils
+import com.example.ui.components.EMPTY_CUSTOMER_FILTER
 import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.GudangLocationFilterPanel
 import com.example.ui.components.MasterItemFormDialog
@@ -103,6 +106,7 @@ import com.example.ui.components.TypedConfirmDialog
 import com.example.ui.components.UnlistedItemDialog
 import com.example.ui.theme.LocalSemanticColors
 import com.example.ui.theme.MonoStyle
+import kotlinx.coroutines.delay
 
 private enum class EntryFilterMode(val label: String) {
     SEMUA("Semua"),
@@ -153,10 +157,21 @@ fun SessionDetailScreen(
     val canReopen = !isDraft && isAdmin
     val canManageSession = isAdmin && isCreator
 
+    var rawSearchQuery by remember { mutableStateOf("") }
     var searchQuery by remember { mutableStateOf("") }
     var selectedGudang by remember { mutableStateOf<String?>(null) }
     var selectedLocation by remember { mutableStateOf<String?>(null) }
+    var selectedCustomer by remember { mutableStateOf<String?>(null) }
     var entryFilterMode by remember { mutableStateOf(EntryFilterMode.SEMUA) }
+
+    LaunchedEffect(rawSearchQuery) {
+        if (rawSearchQuery.isBlank()) {
+            searchQuery = ""
+        } else {
+            delay(180L)
+            searchQuery = rawSearchQuery
+        }
+    }
     var showMenu by remember { mutableStateOf(false) }
     var showEditSessionDialog by remember { mutableStateOf(false) }
     var showFinishConfirm by remember { mutableStateOf(false) }
@@ -239,17 +254,60 @@ fun SessionDetailScreen(
                 .sortedBy { it.lowercase() }
         }
     }
+    val dpilMfgCustomerPool by remember(currentEntries, masterItems, selectedGudang, selectedLocation, entryFilterMode) {
+        derivedStateOf {
+            val fromEntries = if (entryFilterMode == EntryFilterMode.BELUM_DIHITUNG) {
+                emptyList()
+            } else {
+                currentEntries
+                    .filter {
+                        AppConfig.isDpilMfg(it.gudang, it.location) &&
+                            (selectedGudang == null || it.gudang.trim().equals(selectedGudang, ignoreCase = true)) &&
+                            (selectedLocation == null || it.location.trim().equals(selectedLocation, ignoreCase = true))
+                    }
+                    .map { AppConfig.normalizeCustomerForItem(it.gudang, it.location, it.customer).trim() }
+            }
+            val fromMasters = masterItems
+                .filter {
+                    AppConfig.isDpilMfg(it.gudang, it.location) &&
+                        (selectedGudang == null || it.gudang.trim().equals(selectedGudang, ignoreCase = true)) &&
+                        (selectedLocation == null || it.location.trim().equals(selectedLocation, ignoreCase = true))
+                }
+                .map { AppConfig.normalizeCustomerForItem(it.gudang, it.location, it.customer).trim() }
+            fromEntries + fromMasters
+        }
+    }
+    val availableCustomers by remember(dpilMfgCustomerPool) {
+        derivedStateOf {
+            dpilMfgCustomerPool
+                .filter { it.isNotEmpty() }
+                .distinctBy { it.lowercase() }
+                .sortedBy { it.lowercase() }
+        }
+    }
+    val hasEmptyCustomer by remember(dpilMfgCustomerPool) {
+        derivedStateOf { dpilMfgCustomerPool.any { it.isBlank() } }
+    }
     val countedMasterIds by remember(currentEntries) {
         derivedStateOf {
             currentEntries.mapNotNull { it.masterItemId.takeIf(String::isNotBlank) }.toSet()
         }
     }
-    val uncountedMasterItems by remember(masterItems, countedMasterIds, searchQuery, selectedGudang, selectedLocation) {
+    val uncountedMasterItems by remember(masterItems, countedMasterIds, searchQuery, selectedGudang, selectedLocation, selectedCustomer) {
         derivedStateOf {
             masterItems.filter { item ->
+                val matchesCustomer = when (selectedCustomer) {
+                    null -> true
+                    EMPTY_CUSTOMER_FILTER -> AppConfig.isDpilMfg(item.gudang, item.location) &&
+                        AppConfig.normalizeCustomerForItem(item.gudang, item.location, item.customer).isBlank()
+                    else -> AppConfig.isDpilMfg(item.gudang, item.location) &&
+                        AppConfig.normalizeCustomerForItem(item.gudang, item.location, item.customer)
+                            .equals(selectedCustomer, ignoreCase = true)
+                }
                 item.id !in countedMasterIds &&
                     (selectedGudang == null || item.gudang.trim().equals(selectedGudang, ignoreCase = true)) &&
                     (selectedLocation == null || item.location.trim().equals(selectedLocation, ignoreCase = true)) &&
+                    matchesCustomer &&
                     SearchMatcher.matchesAny(
                         searchQuery,
                         item.itemCode,
@@ -269,6 +327,7 @@ fun SessionDetailScreen(
     val hasActiveFilter = searchQuery.isNotBlank() ||
         selectedGudang != null ||
         selectedLocation != null ||
+        selectedCustomer != null ||
         entryFilterMode != EntryFilterMode.SEMUA
     val filteredEntries by remember(
         currentEntries,
@@ -276,6 +335,7 @@ fun SessionDetailScreen(
         searchQuery,
         selectedGudang,
         selectedLocation,
+        selectedCustomer,
         entryFilterMode,
         isAdmin
     ) {
@@ -285,6 +345,14 @@ fun SessionDetailScreen(
                     entry.gudang.trim().equals(selectedGudang, ignoreCase = true)
                 val matchesLocation = selectedLocation == null ||
                     entry.location.trim().equals(selectedLocation, ignoreCase = true)
+                val matchesCustomer = when (selectedCustomer) {
+                    null -> true
+                    EMPTY_CUSTOMER_FILTER -> AppConfig.isDpilMfg(entry.gudang, entry.location) &&
+                        AppConfig.normalizeCustomerForItem(entry.gudang, entry.location, entry.customer).isBlank()
+                    else -> AppConfig.isDpilMfg(entry.gudang, entry.location) &&
+                        AppConfig.normalizeCustomerForItem(entry.gudang, entry.location, entry.customer)
+                            .equals(selectedCustomer, ignoreCase = true)
+                }
                 val matchesQuery = SearchMatcher.matchesAny(
                     searchQuery,
                     entry.itemCode,
@@ -302,7 +370,7 @@ fun SessionDetailScreen(
                     entryFilterMode == EntryFilterMode.SELISIH -> !entry.unlisted && !QtyUtils.isZero(netVariance)
                     else -> true
                 }
-                matchesGudang && matchesLocation && matchesQuery && matchesStatus
+                matchesGudang && matchesLocation && matchesCustomer && matchesQuery && matchesStatus
             }
         }
     }
@@ -893,19 +961,22 @@ fun SessionDetailScreen(
                     item {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedTextField(
-                                value = searchQuery,
-                                onValueChange = { searchQuery = it },
+                                value = rawSearchQuery,
+                                onValueChange = { rawSearchQuery = it },
                                 placeholder = { Text("Cari kode (pakai *), nama, lokasi…") },
                                 singleLine = true,
                                 leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                                 trailingIcon = {
-                                    if (searchQuery.isNotEmpty()) {
-                                        IconButton(onClick = { searchQuery = "" }) {
+                                    if (rawSearchQuery.isNotEmpty()) {
+                                        IconButton(onClick = {
+                                            rawSearchQuery = ""
+                                            searchQuery = ""
+                                        }) {
                                             Icon(Icons.Rounded.Close, contentDescription = "Hapus filter")
                                         }
                                     }
                                 },
-                                supportingText = if (searchQuery.contains('*')) {
+                                supportingText = if (rawSearchQuery.contains('*')) {
                                     { Text("Pencarian wildcard (*) aktif — mencocokkan karakter berurutan") }
                                 } else {
                                     null
@@ -960,8 +1031,11 @@ fun SessionDetailScreen(
                             GudangLocationFilterPanel(
                                 availableGudang = filterSourceGudang,
                                 availableLocations = availableLocations,
+                                availableCustomers = availableCustomers,
+                                hasEmptyCustomer = hasEmptyCustomer,
                                 selectedGudang = selectedGudang,
                                 selectedLocation = selectedLocation,
+                                selectedCustomer = selectedCustomer,
                                 hasActiveFilter = hasActiveFilter,
                                 filteredCount = if (entryFilterMode == EntryFilterMode.BELUM_DIHITUNG) {
                                     uncountedMasterItems.size
@@ -994,12 +1068,23 @@ fun SessionDetailScreen(
                                         }
                                         if (!pool) selectedLocation = null
                                     }
+                                    if (newGudang != null && !newGudang.equals("DPIL", ignoreCase = true)) {
+                                        selectedCustomer = null
+                                    }
                                 },
-                                onSelectLocation = { selectedLocation = it },
+                                onSelectLocation = { newLocation ->
+                                    selectedLocation = newLocation
+                                    if (newLocation != null && !newLocation.equals("MFG", ignoreCase = true)) {
+                                        selectedCustomer = null
+                                    }
+                                },
+                                onSelectCustomer = { selectedCustomer = it },
                                 onResetFilters = {
+                                    rawSearchQuery = ""
                                     searchQuery = ""
                                     selectedGudang = null
                                     selectedLocation = null
+                                    selectedCustomer = null
                                     entryFilterMode = EntryFilterMode.SEMUA
                                 }
                             )
@@ -1060,9 +1145,11 @@ fun SessionDetailScreen(
                                             )
                                             OutlinedButton(
                                                 onClick = {
+                                                    rawSearchQuery = ""
                                                     searchQuery = ""
                                                     selectedGudang = null
                                                     selectedLocation = null
+                                                    selectedCustomer = null
                                                     entryFilterMode = EntryFilterMode.SEMUA
                                                 },
                                                 modifier = Modifier
@@ -1161,9 +1248,11 @@ fun SessionDetailScreen(
                                         )
                                         OutlinedButton(
                                             onClick = {
+                                                rawSearchQuery = ""
                                                 searchQuery = ""
                                                 selectedGudang = null
                                                 selectedLocation = null
+                                                selectedCustomer = null
                                                 entryFilterMode = EntryFilterMode.SEMUA
                                             },
                                             modifier = Modifier

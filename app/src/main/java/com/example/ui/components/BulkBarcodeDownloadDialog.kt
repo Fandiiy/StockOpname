@@ -3,6 +3,7 @@ package com.example.ui.components
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -12,7 +13,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.PictureAsPdf
@@ -36,20 +39,20 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.BarcodeGenerator
+import com.example.data.BarcodeGenerator.LabelFormat
 import com.example.data.MasterItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Dialog for bulk downloading, sharing, or printing Code 128B barcodes
+ * Dialog for bulk downloading, sharing, or printing QR Code / Code 128B labels
  * for all (or currently filtered) items registered in Master Data.
  *
  * Zero storage permissions required: uses SAF CreateDocument + FileProvider + PrintManager.
@@ -65,15 +68,23 @@ fun BulkBarcodeDownloadDialog(
     val scope = rememberCoroutineScope()
 
     val hasActiveFilter = filteredItems.size < allItems.size && filteredItems.isNotEmpty()
-    var useFilteredOnly by remember { mutableStateOf(false) }
+    var useFilteredOnly by remember { mutableStateOf(hasActiveFilter) }
     var showDetails by remember { mutableStateOf(true) }
+    var selectedFormat by remember { mutableStateOf(LabelFormat.AUTO) }
+    var requestedColumns by remember { mutableIntStateOf(0) } // 0 = Smart Auto, 2, or 3
     var isWorking by remember { mutableStateOf(false) }
     var progressDone by remember { mutableIntStateOf(0) }
     var progressTotal by remember { mutableIntStateOf(0) }
     var progressLabel by remember { mutableStateOf("") }
 
     val targetItems = if (useFilteredOnly && hasActiveFilter) filteredItems else allItems
-    val pageCount = remember(targetItems.size) { BarcodeGenerator.estimatedA4PageCount(targetItems.size) }
+    val effectiveCols = remember(targetItems, selectedFormat, requestedColumns) {
+        BarcodeGenerator.resolvePdfColumns(targetItems, selectedFormat, requestedColumns)
+    }
+    val pageCount = remember(targetItems.size, effectiveCols) {
+        BarcodeGenerator.estimatedA4PageCount(targetItems.size, effectiveCols)
+    }
+    val labelsPerPage = if (effectiveCols == 3) 18 else 10
 
     val savePdfLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument(BarcodeGenerator.PDF_MIME)
@@ -81,14 +92,16 @@ fun BulkBarcodeDownloadDialog(
         if (uri != null) {
             scope.launch {
                 isWorking = true
-                progressLabel = "Membuat PDF label barcode…"
+                progressLabel = "Membuat PDF label…"
                 progressDone = 0
                 progressTotal = targetItems.size
                 try {
                     val bytes = withContext(Dispatchers.Default) {
                         BarcodeGenerator.buildAllBarcodesPdfBytes(
                             items = targetItems,
-                            showDetails = showDetails
+                            showDetails = showDetails,
+                            format = selectedFormat,
+                            columns = requestedColumns
                         ) { done, total ->
                             progressDone = done
                             progressTotal = total
@@ -99,10 +112,10 @@ fun BulkBarcodeDownloadDialog(
                             stream.write(bytes)
                         } ?: throw IllegalStateException("Tidak dapat membuka lokasi simpan.")
                     }
-                    onMessage("PDF ${targetItems.size} barcode ($pageCount halaman A4) berhasil disimpan.")
+                    onMessage("PDF ${targetItems.size} label ($pageCount halaman A4) berhasil disimpan.")
                     onDismiss()
                 } catch (e: Exception) {
-                    onMessage("Gagal membuat PDF barcode: ${e.localizedMessage ?: "error"}")
+                    onMessage("Gagal membuat PDF label: ${e.localizedMessage ?: "error"}")
                 } finally {
                     isWorking = false
                 }
@@ -123,7 +136,8 @@ fun BulkBarcodeDownloadDialog(
                     val bytes = withContext(Dispatchers.Default) {
                         BarcodeGenerator.buildAllBarcodesZipBytes(
                             items = targetItems,
-                            showDetails = showDetails
+                            showDetails = showDetails,
+                            format = selectedFormat
                         ) { done, total ->
                             progressDone = done
                             progressTotal = total
@@ -134,10 +148,10 @@ fun BulkBarcodeDownloadDialog(
                             stream.write(bytes)
                         } ?: throw IllegalStateException("Tidak dapat membuka lokasi simpan.")
                     }
-                    onMessage("ZIP ${targetItems.size} gambar barcode PNG berhasil disimpan.")
+                    onMessage("ZIP ${targetItems.size} gambar label PNG berhasil disimpan.")
                     onDismiss()
                 } catch (e: Exception) {
-                    onMessage("Gagal membuat ZIP barcode: ${e.localizedMessage ?: "error"}")
+                    onMessage("Gagal membuat ZIP label: ${e.localizedMessage ?: "error"}")
                 } finally {
                     isWorking = false
                 }
@@ -147,9 +161,12 @@ fun BulkBarcodeDownloadDialog(
 
     AlertDialog(
         onDismissRequest = { if (!isWorking) onDismiss() },
-        title = { Text("Download Semua Barcode") },
+        title = { Text("Cetak / Download Semua Label") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
@@ -165,7 +182,7 @@ fun BulkBarcodeDownloadDialog(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "Format PDF A4 (10 label/halaman, ~$pageCount halaman) atau arsip ZIP berisi file PNG satuan.",
+                            text = "PDF A4: $effectiveCols kolom ($labelsPerPage label/hal, ~$pageCount halaman) atau arsip ZIP PNG satuan.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -200,6 +217,54 @@ fun BulkBarcodeDownloadDialog(
 
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
+                        text = "Format Label",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        LabelFormat.entries.forEach { fmt ->
+                            FilterChip(
+                                selected = selectedFormat == fmt,
+                                onClick = { if (!isWorking) selectedFormat = fmt },
+                                enabled = !isWorking,
+                                label = { Text(fmt.label) },
+                                modifier = Modifier.testTag("bulk_barcode_format_${fmt.name.lowercase()}")
+                            )
+                        }
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "Tata Letak Kolom PDF",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(0 to "Auto ($effectiveCols)", 2 to "2 Kolom Lebar", 3 to "3 Kolom").forEach { (cols, label) ->
+                            FilterChip(
+                                selected = requestedColumns == cols,
+                                onClick = { if (!isWorking) requestedColumns = cols },
+                                enabled = !isWorking,
+                                label = { Text(label) },
+                                modifier = Modifier.testTag("bulk_barcode_cols_$cols")
+                            )
+                        }
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
                         text = "Tampilan Label",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -209,14 +274,14 @@ fun BulkBarcodeDownloadDialog(
                             selected = showDetails,
                             onClick = { if (!isWorking) showDetails = true },
                             enabled = !isWorking,
-                            label = { Text("Barcode + Detail") },
+                            label = { Text("Label + Detail") },
                             modifier = Modifier.testTag("bulk_barcode_mode_detail")
                         )
                         FilterChip(
                             selected = !showDetails,
                             onClick = { if (!isWorking) showDetails = false },
                             enabled = !isWorking,
-                            label = { Text("Hanya Barcode") },
+                            label = { Text("Kode Saja") },
                             modifier = Modifier.testTag("bulk_barcode_mode_simple")
                         )
                     }
@@ -273,7 +338,9 @@ fun BulkBarcodeDownloadDialog(
                                             val bytes = withContext(Dispatchers.Default) {
                                                 BarcodeGenerator.buildAllBarcodesPdfBytes(
                                                     items = targetItems,
-                                                    showDetails = showDetails
+                                                    showDetails = showDetails,
+                                                    format = selectedFormat,
+                                                    columns = requestedColumns
                                                 ) { done, total ->
                                                     progressDone = done
                                                     progressTotal = total
@@ -286,10 +353,10 @@ fun BulkBarcodeDownloadDialog(
                                                 context = context,
                                                 file = tempFile,
                                                 mimeType = BarcodeGenerator.PDF_MIME,
-                                                subject = "Barcode Master Data (${targetItems.size} item)"
+                                                subject = "Label StokOpname (${targetItems.size} item)"
                                             )
                                             context.startActivity(
-                                                Intent.createChooser(shareIntent, "Bagikan PDF Barcode")
+                                                Intent.createChooser(shareIntent, "Bagikan PDF Label")
                                             )
                                         } catch (e: Exception) {
                                             onMessage("Gagal membagikan PDF: ${e.localizedMessage ?: "error"}")
@@ -320,7 +387,9 @@ fun BulkBarcodeDownloadDialog(
                                             val bytes = withContext(Dispatchers.Default) {
                                                 BarcodeGenerator.buildAllBarcodesPdfBytes(
                                                     items = targetItems,
-                                                    showDetails = showDetails
+                                                    showDetails = showDetails,
+                                                    format = selectedFormat,
+                                                    columns = requestedColumns
                                                 ) { done, total ->
                                                     progressDone = done
                                                     progressTotal = total
@@ -330,7 +399,7 @@ fun BulkBarcodeDownloadDialog(
                                                 context = context,
                                                 pdfBytes = bytes,
                                                 pageCount = pageCount,
-                                                jobName = "Barcode_MasterData"
+                                                jobName = "Label_MasterData"
                                             )
                                         } catch (e: Exception) {
                                             onMessage("Gagal menyiapkan cetak: ${e.localizedMessage ?: "error"}")

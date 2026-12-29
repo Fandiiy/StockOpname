@@ -93,4 +93,65 @@ object OpnameAggregations {
      */
     fun summarizeMapByItem(entries: List<OpnameEntry>): Map<String, ItemOpnameSummary> =
         summarizeByItem(entries).associateBy { it.masterKey }
+
+    const val UNASSIGNED_CUSTOMER_LABEL = "(Tanpa Customer)"
+
+    /**
+     * Aggregates DPIL + MFG entries grouped by customer name.
+     * System Qty is counted once per unique item within each customer group
+     * to prevent double-counting when an item has multiple input rows.
+     */
+    fun summarizeByCustomer(entries: List<OpnameEntry>): List<CustomerOpnameSummary> {
+        val dpilMfgEntries = entries.filter { AppConfig.isDpilMfg(it.gudang, it.location) }
+        if (dpilMfgEntries.isEmpty()) return emptyList()
+
+        return dpilMfgEntries
+            .groupBy { entry ->
+                AppConfig.normalizeCustomerForItem(entry.gudang, entry.location, entry.customer)
+                    .trim()
+                    .ifBlank { UNASSIGNED_CUSTOMER_LABEL }
+            }
+            .entries
+            .map { (customerName, group) ->
+                val itemSummaries = summarizeByItem(group)
+                val systemQty = QtyUtils.roundQty(itemSummaries.sumOf { it.systemQty })
+                val totalActual = QtyUtils.roundQty(itemSummaries.sumOf { it.totalActualQty })
+                val matched = itemSummaries.count { !it.unlisted && QtyUtils.isZero(it.netVariance) }
+                val surplus = itemSummaries.count { !it.unlisted && it.netVariance > QtyUtils.EPSILON }
+                val shortage = itemSummaries.count { !it.unlisted && it.netVariance < -QtyUtils.EPSILON }
+                val unlisted = itemSummaries.count { it.unlisted }
+                CustomerOpnameSummary(
+                    customer = customerName,
+                    uniqueItemCount = itemSummaries.size,
+                    lineCount = group.size,
+                    systemQty = systemQty,
+                    totalActualQty = totalActual,
+                    netVariance = QtyUtils.computeVariance(totalActual, systemQty),
+                    matchedItems = matched,
+                    surplusItems = surplus,
+                    shortageItems = shortage,
+                    unlistedItems = unlisted
+                )
+            }
+            .sortedWith(
+                compareBy<CustomerOpnameSummary> { it.customer == UNASSIGNED_CUSTOMER_LABEL }
+                    .thenBy { it.customer.lowercase() }
+            )
+    }
 }
+
+/**
+ * Customer-level rollup strictly for DPIL + MFG items.
+ */
+data class CustomerOpnameSummary(
+    val customer: String,
+    val uniqueItemCount: Int,
+    val lineCount: Int,
+    val systemQty: Double,
+    val totalActualQty: Double,
+    val netVariance: Double,
+    val matchedItems: Int,
+    val surplusItems: Int,
+    val shortageItems: Int,
+    val unlistedItems: Int
+)

@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.LocationOn
+import androidx.compose.material.icons.rounded.Business
 import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -22,6 +23,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+
+const val EMPTY_CUSTOMER_FILTER = "__EMPTY__"
 
 @Composable
 fun GudangLocationFilterPanel(
@@ -37,7 +40,11 @@ fun GudangLocationFilterPanel(
     onSelectLocation: (String?) -> Unit,
     onResetFilters: () -> Unit,
     modifier: Modifier = Modifier,
-    unitLabel: String = "item"
+    unitLabel: String = "item",
+    availableCustomers: List<String> = emptyList(),
+    hasEmptyCustomer: Boolean = false,
+    selectedCustomer: String? = null,
+    onSelectCustomer: (String?) -> Unit = {}
 ) {
     Column(
         modifier = modifier,
@@ -124,6 +131,58 @@ fun GudangLocationFilterPanel(
                         onClick = { onSelectLocation(if (isSelected) null else location) },
                         label = { Text(location) },
                         modifier = Modifier.testTag("${tagPrefix}_filter_location_$location")
+                    )
+                }
+            }
+        }
+
+        if (availableCustomers.isNotEmpty() || hasEmptyCustomer) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    modifier = Modifier.padding(end = 2.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Business,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = "Customer",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                FilterChip(
+                    selected = selectedCustomer == null,
+                    onClick = { onSelectCustomer(null) },
+                    label = { Text("Semua") },
+                    modifier = Modifier.testTag("${tagPrefix}_filter_customer_all")
+                )
+                if (hasEmptyCustomer) {
+                    val isEmptySelected = selectedCustomer == EMPTY_CUSTOMER_FILTER
+                    FilterChip(
+                        selected = isEmptySelected,
+                        onClick = { onSelectCustomer(if (isEmptySelected) null else EMPTY_CUSTOMER_FILTER) },
+                        label = { Text("(Kosong)") },
+                        modifier = Modifier.testTag("${tagPrefix}_filter_customer_empty")
+                    )
+                }
+                availableCustomers.forEach { customer ->
+                    val isSelected = selectedCustomer?.equals(customer, ignoreCase = true) == true
+                    FilterChip(
+                        selected = isSelected,
+                        onClick = { onSelectCustomer(if (isSelected) null else customer) },
+                        label = { Text(customer) },
+                        modifier = Modifier.testTag("${tagPrefix}_filter_customer_$customer")
                     )
                 }
             }

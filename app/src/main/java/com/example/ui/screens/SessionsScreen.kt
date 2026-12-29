@@ -106,6 +106,9 @@ fun SessionsScreen(
     onDeleteSessionClick: (OpnameSession) -> Unit = {},
     onDeleteAllSessionsClick: () -> Unit = {},
     onRetryClick: () -> Unit = {},
+    hasMoreSessions: Boolean = false,
+    onLoadMoreSessions: () -> Unit = {},
+    onShowAllSessions: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var searchQuery by remember { mutableStateOf("") }
@@ -528,6 +531,34 @@ fun SessionsScreen(
                                 onExportClick = { onExportSessionClick(session) },
                                 onDeleteClick = { pendingActionSession = session }
                             )
+                        }
+                        if (hasMoreSessions) {
+                            item {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 6.dp, bottom = 12.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = onLoadMoreSessions,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("sessions_load_more_button")
+                                    ) {
+                                        Text("Muat +50")
+                                    }
+                                    TextButton(
+                                        onClick = onShowAllSessions,
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("sessions_show_all_button")
+                                    ) {
+                                        Text("Tampilkan Semua")
+                                    }
+                                }
+                            }
                         }
                     }
                 }

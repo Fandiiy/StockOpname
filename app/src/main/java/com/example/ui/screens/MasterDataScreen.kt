@@ -81,6 +81,7 @@ import com.example.data.SyncSnapshot
 import com.example.data.UiState
 import com.example.ui.components.BarcodeGeneratorDialog
 import com.example.ui.components.BulkBarcodeDownloadDialog
+import com.example.ui.components.EMPTY_CUSTOMER_FILTER
 import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.GudangLocationFilterPanel
 import com.example.ui.components.MasterItemFormDialog
@@ -89,6 +90,7 @@ import com.example.ui.components.SyncStatusBadge
 import com.example.ui.components.TypedConfirmDialog
 import com.example.ui.theme.LocalSemanticColors
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.example.ui.theme.MonoNumericMedium
@@ -118,10 +120,21 @@ fun MasterDataScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var rawSearchQuery by remember { mutableStateOf("") }
     var searchQuery by remember { mutableStateOf("") }
     var selectedGudang by remember { mutableStateOf<String?>(null) }
     var selectedLocation by remember { mutableStateOf<String?>(null) }
+    var selectedCustomer by remember { mutableStateOf<String?>(null) }
     var sortOption by remember { mutableStateOf(MasterSortOption.CODE_ASC) }
+
+    LaunchedEffect(rawSearchQuery) {
+        if (rawSearchQuery.isBlank()) {
+            searchQuery = ""
+        } else {
+            delay(180L)
+            searchQuery = rawSearchQuery
+        }
+    }
     var showSortMenu by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showDeleteSelectedConfirm by remember { mutableStateOf(false) }
@@ -193,7 +206,7 @@ fun MasterDataScreen(
         }
     }
 
-    LaunchedEffect(searchQuery, selectedGudang, selectedLocation) {
+    LaunchedEffect(searchQuery, selectedGudang, selectedLocation, selectedCustomer) {
         displayLimit = MASTER_PAGE_SIZE
     }
 
@@ -208,6 +221,7 @@ fun MasterDataScreen(
                     scannedItemCode = code
                     showScannerForForm = false
                 } else {
+                    rawSearchQuery = code
                     searchQuery = code
                     showScannerForSearch = false
                 }
@@ -306,14 +320,50 @@ fun MasterDataScreen(
                             .sortedBy { it.lowercase() }
                     }
                 }
-                val hasActiveFilter = searchQuery.isNotBlank() || selectedGudang != null || selectedLocation != null
-                val filtered by remember(allItems, searchQuery, selectedGudang, selectedLocation, sortOption) {
+                val dpilMfgPool by remember(allItems, selectedGudang, selectedLocation) {
+                    derivedStateOf {
+                        allItems.filter {
+                            AppConfig.isDpilMfg(it.gudang, it.location) &&
+                                (selectedGudang == null || it.gudang.trim().equals(selectedGudang, ignoreCase = true)) &&
+                                (selectedLocation == null || it.location.trim().equals(selectedLocation, ignoreCase = true))
+                        }
+                    }
+                }
+                val customerList by remember(dpilMfgPool) {
+                    derivedStateOf {
+                        dpilMfgPool
+                            .map { AppConfig.normalizeCustomerForItem(it.gudang, it.location, it.customer).trim() }
+                            .filter { it.isNotEmpty() }
+                            .distinctBy { it.lowercase() }
+                            .sortedBy { it.lowercase() }
+                    }
+                }
+                val hasEmptyCustomer by remember(dpilMfgPool) {
+                    derivedStateOf {
+                        dpilMfgPool.any {
+                            AppConfig.normalizeCustomerForItem(it.gudang, it.location, it.customer).isBlank()
+                        }
+                    }
+                }
+                val hasActiveFilter = searchQuery.isNotBlank() ||
+                    selectedGudang != null ||
+                    selectedLocation != null ||
+                    selectedCustomer != null
+                val filtered by remember(allItems, searchQuery, selectedGudang, selectedLocation, selectedCustomer, sortOption) {
                     derivedStateOf {
                         val matched = allItems.filter { item ->
                             val matchesGudang = selectedGudang == null ||
                                 item.gudang.trim().equals(selectedGudang, ignoreCase = true)
                             val matchesLocation = selectedLocation == null ||
                                 item.location.trim().equals(selectedLocation, ignoreCase = true)
+                            val matchesCustomer = when (selectedCustomer) {
+                                null -> true
+                                EMPTY_CUSTOMER_FILTER -> AppConfig.isDpilMfg(item.gudang, item.location) &&
+                                    AppConfig.normalizeCustomerForItem(item.gudang, item.location, item.customer).isBlank()
+                                else -> AppConfig.isDpilMfg(item.gudang, item.location) &&
+                                    AppConfig.normalizeCustomerForItem(item.gudang, item.location, item.customer)
+                                        .equals(selectedCustomer, ignoreCase = true)
+                            }
                             val matchesQ = SearchMatcher.matchesAny(
                                 searchQuery,
                                 item.itemCode,
@@ -323,7 +373,7 @@ fun MasterDataScreen(
                                 item.customer,
                                 item.um
                             )
-                            matchesGudang && matchesLocation && matchesQ
+                            matchesGudang && matchesLocation && matchesCustomer && matchesQ
                         }
                         when (sortOption) {
                             MasterSortOption.CODE_ASC -> matched.sortedWith(
@@ -507,19 +557,22 @@ fun MasterDataScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 OutlinedTextField(
-                                    value = searchQuery,
-                                    onValueChange = { searchQuery = it },
+                                    value = rawSearchQuery,
+                                    onValueChange = { rawSearchQuery = it },
                                     placeholder = { Text("Cari Item (pakai *), deskripsi, lokasi…") },
                                     singleLine = true,
                                     leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                                     trailingIcon = {
-                                        if (searchQuery.isNotEmpty()) {
-                                            IconButton(onClick = { searchQuery = "" }) {
+                                        if (rawSearchQuery.isNotEmpty()) {
+                                            IconButton(onClick = {
+                                                rawSearchQuery = ""
+                                                searchQuery = ""
+                                            }) {
                                                 Icon(Icons.Rounded.Close, contentDescription = "Hapus filter")
                                             }
                                         }
                                     },
-                                    supportingText = if (searchQuery.contains('*')) {
+                                    supportingText = if (rawSearchQuery.contains('*')) {
                                         { Text("Pencarian wildcard (*) aktif — mencocokkan karakter berurutan") }
                                     } else {
                                         null
@@ -549,13 +602,16 @@ fun MasterDataScreen(
                             }
                         }
 
-                        if (gudangList.isNotEmpty() || locationList.isNotEmpty() || hasActiveFilter) {
+                        if (gudangList.isNotEmpty() || locationList.isNotEmpty() || customerList.isNotEmpty() || hasEmptyCustomer || hasActiveFilter) {
                             item {
                                 GudangLocationFilterPanel(
                                     availableGudang = gudangList,
                                     availableLocations = locationList,
+                                    availableCustomers = customerList,
+                                    hasEmptyCustomer = hasEmptyCustomer,
                                     selectedGudang = selectedGudang,
                                     selectedLocation = selectedLocation,
+                                    selectedCustomer = selectedCustomer,
                                     hasActiveFilter = hasActiveFilter,
                                     filteredCount = filtered.size,
                                     totalCount = allItems.size,
@@ -569,12 +625,23 @@ fun MasterDataScreen(
                                             }
                                             if (!stillValid) selectedLocation = null
                                         }
+                                        if (newGudang != null && !newGudang.equals("DPIL", ignoreCase = true)) {
+                                            selectedCustomer = null
+                                        }
                                     },
-                                    onSelectLocation = { selectedLocation = it },
+                                    onSelectLocation = { newLocation ->
+                                        selectedLocation = newLocation
+                                        if (newLocation != null && !newLocation.equals("MFG", ignoreCase = true)) {
+                                            selectedCustomer = null
+                                        }
+                                    },
+                                    onSelectCustomer = { selectedCustomer = it },
                                     onResetFilters = {
+                                        rawSearchQuery = ""
                                         searchQuery = ""
                                         selectedGudang = null
                                         selectedLocation = null
+                                        selectedCustomer = null
                                     }
                                 )
                             }
@@ -790,12 +857,20 @@ fun MasterDataScreen(
 
     if (showBulkBarcodeDialog) {
         val currentItems = (masterItemsState as? UiState.Success)?.data?.items.orEmpty()
-        val currentFiltered = remember(currentItems, searchQuery, selectedGudang, selectedLocation) {
+        val currentFiltered = remember(currentItems, searchQuery, selectedGudang, selectedLocation, selectedCustomer) {
             currentItems.filter { item ->
                 val matchesGudang = selectedGudang == null ||
                     item.gudang.trim().equals(selectedGudang, ignoreCase = true)
                 val matchesLocation = selectedLocation == null ||
                     item.location.trim().equals(selectedLocation, ignoreCase = true)
+                val matchesCustomer = when (selectedCustomer) {
+                    null -> true
+                    EMPTY_CUSTOMER_FILTER -> AppConfig.isDpilMfg(item.gudang, item.location) &&
+                        AppConfig.normalizeCustomerForItem(item.gudang, item.location, item.customer).isBlank()
+                    else -> AppConfig.isDpilMfg(item.gudang, item.location) &&
+                        AppConfig.normalizeCustomerForItem(item.gudang, item.location, item.customer)
+                            .equals(selectedCustomer, ignoreCase = true)
+                }
                 val matchesQ = SearchMatcher.matchesAny(
                     searchQuery,
                     item.itemCode,
@@ -805,7 +880,7 @@ fun MasterDataScreen(
                     item.customer,
                     item.um
                 )
-                matchesGudang && matchesLocation && matchesQ
+                matchesGudang && matchesLocation && matchesCustomer && matchesQ
             }
         }
         BulkBarcodeDownloadDialog(

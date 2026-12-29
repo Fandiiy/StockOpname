@@ -481,11 +481,21 @@ class StockRepository(
         )
     }
 
-    fun observeSessions(workspaceId: String): Flow<SyncSnapshot<List<OpnameSession>>> = flow {
+    fun observeSessions(
+        workspaceId: String,
+        maxSessions: Long = 0L
+    ): Flow<SyncSnapshot<List<OpnameSession>>> = flow {
         require(workspaceId.isNotBlank()) { "Workspace ID tidak valid" }
         val path = "users/$workspaceId/opname_sessions"
-        emitAll(
+        val baseQuery = if (maxSessions > 0L) {
             sessionsCollection(workspaceId)
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .limit(maxSessions)
+        } else {
+            sessionsCollection(workspaceId)
+        }
+        emitAll(
+            baseQuery
                 .snapshots(MetadataChanges.INCLUDE)
                 .map { snapshot ->
                     val sessions = snapshot.documents
@@ -1657,6 +1667,32 @@ class StockRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun cleanupExpiredArchives(
+        workspaceId: String,
+        archivedSessions: List<ArchivedSession>,
+        isOnline: Boolean
+    ): Result<Int> {
+        return try {
+            requireUserId()
+            val nowMs = System.currentTimeMillis()
+            val expired = archivedSessions.filter { archive ->
+                val expMs = archive.expiresAt?.toDate()?.time ?: 0L
+                expMs in 1..nowMs
+            }
+            var deleted = 0
+            for (archive in expired) {
+                val res = permanentlyDeleteArchivedSession(workspaceId, archive.id, isOnline)
+                if (res.isSuccess) deleted++
+            }
+            Result.success(deleted)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, "users/$workspaceId/archived_sessions")
             Result.failure(e)
         }
     }

@@ -23,11 +23,11 @@ class ExampleUnitTest {
             bytes
         )
         assertEquals(
-            listOf("Warehouse", "Item", "Description", "U/M", "Location", "Location On Hand"),
+            listOf("Warehouse", "Item", "Description", "U/M", "Location", "Customer", "Location On Hand"),
             result.matchedColumns
         )
         assertEquals(0, result.ignoredColumnCount)
-        assertEquals(2, result.items.size)
+        assertEquals(3, result.items.size)
 
         val first = result.items[0]
         assertEquals("DPIL", first.gudang)
@@ -36,6 +36,11 @@ class ExampleUnitTest {
         assertEquals("RL", first.um)
         assertEquals("PFG", first.location)
         assertEquals(995.0, first.qty, 0.0001)
+
+        val mfgRow = result.items[2]
+        assertEquals("DPIL", mfgRow.gudang)
+        assertEquals("MFG", mfgRow.location)
+        assertEquals("PT Contoh Customer", mfgRow.customer)
     }
 
     @Test

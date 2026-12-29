@@ -221,6 +221,7 @@ private fun StokOpnameShell(
             val archivedSessionsState by viewModel.archivedSessionsState.collectAsStateWithLifecycle()
             val masterItemsState by viewModel.masterItemsState.collectAsStateWithLifecycle()
             val sessionsState by viewModel.sessionsState.collectAsStateWithLifecycle()
+            val sessionLimit by viewModel.sessionLimit.collectAsStateWithLifecycle()
             val entriesState by viewModel.entriesState.collectAsStateWithLifecycle()
             val selectedSessionId by viewModel.selectedSessionId.collectAsStateWithLifecycle()
             val pendingWriteCount by viewModel.pendingWriteCount.collectAsStateWithLifecycle()
@@ -439,6 +440,9 @@ private fun StokOpnameShell(
                                         onPurgeArchive = { archive ->
                                             viewModel.permanentlyDeleteArchivedSession(archive)
                                         },
+                                        onCleanupExpired = {
+                                            viewModel.cleanupExpiredArchives()
+                                        },
                                         modifier = contentMod
                                     )
                                 }
@@ -565,6 +569,9 @@ private fun StokOpnameShell(
                                                     viewModel.deleteAllSessions()
                                                 },
                                                 onRetryClick = { viewModel.retryLoadingData() },
+                                                hasMoreSessions = sessionLimit > 0L && allSessions.size >= sessionLimit.toInt(),
+                                                onLoadMoreSessions = { viewModel.loadMoreSessions() },
+                                                onShowAllSessions = { viewModel.showAllSessions() },
                                                 modifier = contentMod
                                             )
                                         }

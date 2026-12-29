@@ -6,14 +6,21 @@ import android.media.AudioManager
 import android.media.ToneGenerator
 import android.os.SystemClock
 import android.util.Log
+import android.util.Size
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.ViewGroup
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.AnimatedVisibility
@@ -27,6 +34,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -64,10 +72,12 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -75,9 +85,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -91,10 +103,14 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
 import com.example.ui.theme.MonoStyle
+import com.google.mlkit.vision.barcode.BarcodeScannerOptions
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.common.InputImage
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.delay
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @Composable
@@ -135,11 +151,23 @@ fun BarcodeScannerOverlay(
     }
 
     var torchEnabled by remember { mutableStateOf(false) }
+    var hasFlashUnit by remember { mutableStateOf(false) }
     var soundEnabled by remember { mutableStateOf(true) }
     var cameraRef by remember { mutableStateOf<Camera?>(null) }
+    var currentZoom by remember { mutableFloatStateOf(1f) }
+    var maxZoom by remember { mutableFloatStateOf(1f) }
+    var focusPoint by remember { mutableStateOf<Offset?>(null) }
+    var focusTriggerId by remember { mutableLongStateOf(0L) }
     var manualCode by remember { mutableStateOf("") }
     var lastCode by remember { mutableStateOf("") }
     var lastTimestamp by remember { mutableLongStateOf(0L) }
+
+    LaunchedEffect(focusTriggerId) {
+        if (focusTriggerId > 0L) {
+            delay(1200L)
+            focusPoint = null
+        }
+    }
 
     val toneGenerator = remember {
         runCatching { ToneGenerator(AudioManager.STREAM_NOTIFICATION, 85) }.getOrNull()
@@ -175,7 +203,23 @@ fun BarcodeScannerOverlay(
             if (hasCameraPermission) {
                 CameraBarcodePreview(
                     torchEnabled = torchEnabled,
-                    onCameraReady = { cameraRef = it },
+                    onCameraReady = { cam ->
+                        cameraRef = cam
+                        hasFlashUnit = cam.cameraInfo.hasFlashUnit()
+                        val zs = cam.cameraInfo.zoomState.value
+                        if (zs != null) {
+                            currentZoom = zs.zoomRatio
+                            maxZoom = zs.maxZoomRatio
+                        }
+                    },
+                    onZoomChanged = { ratio, max ->
+                        currentZoom = ratio
+                        maxZoom = max
+                    },
+                    onFocusTapped = { point ->
+                        focusPoint = point
+                        focusTriggerId = SystemClock.elapsedRealtime()
+                    },
                     onBarcodeScanned = { code -> submitCode(code, true) },
                     modifier = Modifier.fillMaxSize()
                 )
@@ -183,7 +227,7 @@ fun BarcodeScannerOverlay(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.35f))
+                        .background(Color.Black.copy(alpha = 0.28f))
                 )
             } else {
                 Column(
@@ -237,7 +281,23 @@ fun BarcodeScannerOverlay(
                 }
             }
 
-            // Central laser target box
+            // Focus reticle ring on tap-to-focus
+            focusPoint?.let { pt ->
+                val ringPx = with(LocalDensity.current) { 32.dp.roundToPx() }
+                Box(
+                    modifier = Modifier
+                        .offset {
+                            IntOffset(
+                                x = pt.x.roundToInt() - ringPx,
+                                y = pt.y.roundToInt() - ringPx
+                            )
+                        }
+                        .size(64.dp)
+                        .border(2.dp, Color(0xFF2DD4BF), CircleShape)
+                )
+            }
+
+            // Central laser target box + zoom pills + hint
             if (hasCameraPermission) {
                 val transition = rememberInfiniteTransition(label = "laser_scan")
                 val progress by transition.animateFloat(
@@ -249,28 +309,78 @@ fun BarcodeScannerOverlay(
                     ),
                     label = "laser_pos"
                 )
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .size(width = 270.dp, height = 176.dp)
+                Column(
+                    modifier = Modifier.align(Alignment.Center),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = Color.Transparent,
-                        border = BorderStroke(2.5.dp, MaterialTheme.colorScheme.primary),
-                        modifier = Modifier.fillMaxSize()
-                    ) {}
                     Box(
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(horizontal = 16.dp)
-                            .offset {
-                                IntOffset(x = 0, y = (progress * 150.dp.toPx()).roundToInt() + 12.dp.roundToPx())
+                        modifier = Modifier.size(width = 276.dp, height = 184.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = Color.Transparent,
+                            border = BorderStroke(2.5.dp, MaterialTheme.colorScheme.primary),
+                            modifier = Modifier.fillMaxSize()
+                        ) {}
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(horizontal = 16.dp)
+                                .offset {
+                                    IntOffset(
+                                        x = 0,
+                                        y = (progress * 158.dp.toPx()).roundToInt() + 12.dp.roundToPx()
+                                    )
+                                }
+                                .fillMaxWidth()
+                                .height(3.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF2DD4BF))
+                        )
+                    }
+
+                    if (maxZoom > 1.05f) {
+                        val zoomSteps = remember(maxZoom) {
+                            listOf(1f, 1.5f, 2f).filter { it <= maxZoom + 0.05f }
+                        }
+                        if (zoomSteps.size > 1) {
+                            Surface(
+                                shape = CircleShape,
+                                color = Color(0xFF0F172A).copy(alpha = 0.8f),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f))
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    zoomSteps.forEach { target ->
+                                        val isSelected = abs(currentZoom - target) < 0.2f
+                                        val label = if (target == 1.5f) "1.5×" else "${target.roundToInt()}×"
+                                        ZoomPill(
+                                            label = label,
+                                            selected = isSelected,
+                                            onClick = {
+                                                val clamped = target.coerceAtMost(maxZoom)
+                                                cameraRef?.cameraControl?.setZoomRatio(clamped)
+                                                currentZoom = clamped
+                                            }
+                                        )
+                                    }
+                                }
                             }
-                            .fillMaxWidth()
-                            .height(3.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFF2DD4BF))
+                        }
+                    }
+
+                    Text(
+                        text = "Ketuk layar untuk fokus • Gunakan zoom untuk kode kecil",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.8f),
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .background(Color(0xFF0F172A).copy(alpha = 0.55f), CircleShape)
+                            .padding(horizontal = 12.dp, vertical = 4.dp)
                     )
                 }
             }
@@ -327,19 +437,23 @@ fun BarcodeScannerOverlay(
                                 contentDescription = if (soundEnabled) "Bisukan suara scan" else "Aktifkan suara scan"
                             )
                         }
-                        FilledTonalIconButton(
-                            onClick = {
-                                val next = !torchEnabled
-                                torchEnabled = next
-                                cameraRef?.cameraControl?.enableTorch(next)
-                            },
-                            enabled = hasCameraPermission,
-                            modifier = Modifier.testTag("scanner_torch_button")
-                        ) {
-                            Icon(
-                                imageVector = if (torchEnabled) Icons.Rounded.FlashOn else Icons.Rounded.FlashOff,
-                                contentDescription = if (torchEnabled) "Matikan senter" else "Nyalakan senter"
-                            )
+                        if (hasFlashUnit || cameraRef == null) {
+                            FilledTonalIconButton(
+                                onClick = {
+                                    if (hasFlashUnit) {
+                                        val next = !torchEnabled
+                                        torchEnabled = next
+                                        cameraRef?.cameraControl?.enableTorch(next)
+                                    }
+                                },
+                                enabled = hasCameraPermission && hasFlashUnit,
+                                modifier = Modifier.testTag("scanner_torch_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (torchEnabled) Icons.Rounded.FlashOn else Icons.Rounded.FlashOff,
+                                    contentDescription = if (torchEnabled) "Matikan senter" else "Nyalakan senter"
+                                )
+                            }
                         }
                     }
                 }
@@ -494,7 +608,8 @@ private fun ModePill(
     Surface(
         shape = CircleShape,
         color = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
-        onClick = onClick
+        onClick = onClick,
+        modifier = Modifier.minimumInteractiveComponentSize()
     ) {
         Text(
             text = label,
@@ -502,7 +617,32 @@ private fun ModePill(
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
             ),
             color = if (selected) Color.White else Color.White.copy(alpha = 0.72f),
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+        )
+    }
+}
+
+@Composable
+private fun ZoomPill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Surface(
+        shape = CircleShape,
+        color = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
+        onClick = onClick,
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .testTag("scanner_zoom_${label.replace('×', 'x')}")
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+            ),
+            color = if (selected) Color.White else Color.White.copy(alpha = 0.8f),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
         )
     }
 }
@@ -512,13 +652,32 @@ private fun ModePill(
 private fun CameraBarcodePreview(
     torchEnabled: Boolean,
     onCameraReady: (Camera) -> Unit,
+    onZoomChanged: (currentRatio: Float, maxRatio: Float) -> Unit,
+    onFocusTapped: (Offset) -> Unit,
     onBarcodeScanned: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val executor = remember { Executors.newSingleThreadExecutor() }
-    val barcodeScanner = remember { BarcodeScanning.getClient() }
+    val barcodeScanner = remember {
+        val options = BarcodeScannerOptions.Builder()
+            .setBarcodeFormats(
+                Barcode.FORMAT_QR_CODE,
+                Barcode.FORMAT_CODE_128,
+                Barcode.FORMAT_CODE_39,
+                Barcode.FORMAT_CODE_93,
+                Barcode.FORMAT_EAN_13,
+                Barcode.FORMAT_EAN_8,
+                Barcode.FORMAT_UPC_A,
+                Barcode.FORMAT_UPC_E,
+                Barcode.FORMAT_ITF
+            )
+            .build()
+        BarcodeScanning.getClient(options)
+    }
+    var activeCamera by remember { mutableStateOf<Camera?>(null) }
+
     val previewView = remember {
         PreviewView(context).apply {
             layoutParams = ViewGroup.LayoutParams(
@@ -526,6 +685,55 @@ private fun CameraBarcodePreview(
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
             scaleType = PreviewView.ScaleType.FILL_CENTER
+        }
+    }
+
+    DisposableEffect(previewView) {
+        var wasScaling = false
+        val scaleDetector = ScaleGestureDetector(
+            context,
+            object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+                    wasScaling = true
+                    return true
+                }
+
+                override fun onScale(detector: ScaleGestureDetector): Boolean {
+                    val cam = activeCamera ?: return false
+                    val state = cam.cameraInfo.zoomState.value ?: return false
+                    val next = (state.zoomRatio * detector.scaleFactor)
+                        .coerceIn(state.minZoomRatio, state.maxZoomRatio)
+                    cam.cameraControl.setZoomRatio(next)
+                    onZoomChanged(next, state.maxZoomRatio)
+                    return true
+                }
+            }
+        )
+        previewView.setOnTouchListener { view, event ->
+            scaleDetector.onTouchEvent(event)
+            if (event.actionMasked == MotionEvent.ACTION_UP) {
+                if (!wasScaling && !scaleDetector.isInProgress) {
+                    val cam = activeCamera
+                    if (cam != null) {
+                        val factory = previewView.meteringPointFactory
+                        val point = factory.createPoint(event.x, event.y)
+                        val action = FocusMeteringAction.Builder(
+                            point,
+                            FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE
+                        )
+                            .setAutoCancelDuration(3, TimeUnit.SECONDS)
+                            .build()
+                        cam.cameraControl.startFocusAndMetering(action)
+                        onFocusTapped(Offset(event.x, event.y))
+                    }
+                    view.performClick()
+                }
+                wasScaling = false
+            }
+            true
+        }
+        onDispose {
+            previewView.setOnTouchListener(null)
         }
     }
 
@@ -539,7 +747,17 @@ private fun CameraBarcodePreview(
                 val preview = Preview.Builder().build().also {
                     it.surfaceProvider = previewView.surfaceProvider
                 }
+                val resolutionSelector = ResolutionSelector.Builder()
+                    .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
+                    .setResolutionStrategy(
+                        ResolutionStrategy(
+                            Size(1280, 720),
+                            ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                        )
+                    )
+                    .build()
                 val analysis = ImageAnalysis.Builder()
+                    .setResolutionSelector(resolutionSelector)
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .build()
                 analysis.setAnalyzer(executor) { imageProxy ->
@@ -573,7 +791,10 @@ private fun CameraBarcodePreview(
                     preview,
                     analysis
                 )
-                camera.cameraControl.enableTorch(torchEnabled)
+                activeCamera = camera
+                if (camera.cameraInfo.hasFlashUnit()) {
+                    camera.cameraControl.enableTorch(torchEnabled)
+                }
                 onCameraReady(camera)
             } catch (e: Exception) {
                 Log.e("Scanner", "Gagal mengikat kamera", e)
@@ -581,6 +802,7 @@ private fun CameraBarcodePreview(
         }, ContextCompat.getMainExecutor(context))
 
         onDispose {
+            activeCamera = null
             try {
                 boundProvider?.unbindAll()
             } catch (_: Exception) {

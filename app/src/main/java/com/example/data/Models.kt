@@ -220,7 +220,7 @@ data class MemberDraft(
 object AppConfig {
     const val DEFAULT_ADMIN_EMAIL = "muhamadirfandi09@gmail.com"
     const val DEFAULT_WORKSPACE_TITLE = "Gudang Utama"
-    const val APP_VERSION = "2.1.1"
+    const val APP_VERSION = "2.2.0"
     const val ARCHIVE_RETENTION_DAYS = 30
 
     fun isDefaultAdminEmail(email: String?): Boolean =

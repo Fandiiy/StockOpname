@@ -91,6 +91,19 @@ class StokOpnameViewModel(
         )
 
     private val _selectedSessionId = MutableStateFlow<String?>(null)
+    private val _sessionLimit = MutableStateFlow(50L)
+    val sessionLimit: StateFlow<Long> = _sessionLimit.asStateFlow()
+    private var autoArchiveCleanupDone = false
+
+    fun loadMoreSessions() {
+        if (_sessionLimit.value > 0L) {
+            _sessionLimit.value += 50L
+        }
+    }
+
+    fun showAllSessions() {
+        _sessionLimit.value = 0L
+    }
     val selectedSessionId: StateFlow<String?> = _selectedSessionId.asStateFlow()
 
     private val _isSyncing = MutableStateFlow(false)
@@ -278,14 +291,16 @@ class StokOpnameViewModel(
             )
 
     val sessionsState: StateFlow<UiState<SyncSnapshot<List<OpnameSession>>>> =
-        combine(activeWorkspaceIdFlow, dataRefreshTrigger) { wsId, _ -> wsId }
-            .flatMapLatest { wsId ->
+        combine(activeWorkspaceIdFlow, _sessionLimit, dataRefreshTrigger) { wsId, limit, _ ->
+            wsId to limit
+        }
+            .flatMapLatest { (wsId, limit) ->
                 if (wsId.isNullOrBlank()) {
                     flowOf<UiState<SyncSnapshot<List<OpnameSession>>>>(
                         UiState.Success(SyncSnapshot(emptyList()))
                     )
                 } else {
-                    repository.observeSessions(wsId)
+                    repository.observeSessions(wsId, limit)
                         .map<SyncSnapshot<List<OpnameSession>>, UiState<SyncSnapshot<List<OpnameSession>>>> {
                             UiState.Success(it)
                         }
@@ -421,6 +436,22 @@ class StokOpnameViewModel(
                     workspaceTitle = AppConfig.DEFAULT_WORKSPACE_TITLE,
                     isOnline = networkMonitor.isCurrentlyOnline()
                 )
+            }
+        }
+        viewModelScope.launch {
+            archivedSessionsState.collect { state ->
+                if (autoArchiveCleanupDone || !isAdmin.value || !isOnline.value) return@collect
+                if (state is UiState.Success && state.data.items.isNotEmpty()) {
+                    val nowMs = System.currentTimeMillis()
+                    val hasExpired = state.data.items.any { archive ->
+                        val expMs = archive.expiresAt?.toDate()?.time ?: 0L
+                        expMs in 1..nowMs
+                    }
+                    if (hasExpired) {
+                        autoArchiveCleanupDone = true
+                        cleanupExpiredArchives(isAuto = true)
+                    }
+                }
             }
         }
     }
@@ -1070,6 +1101,36 @@ class StokOpnameViewModel(
         }
     }
 
+    fun cleanupExpiredArchives(isAuto: Boolean = false) {
+        if (!isAdmin.value) return
+        val wsId = requireWorkspaceId() ?: return
+        val items = (archivedSessionsState.value as? UiState.Success)?.data?.items.orEmpty()
+        if (items.isEmpty()) return
+        viewModelScope.launch {
+            val online = isOnline.value
+            repository.cleanupExpiredArchives(wsId, items, online)
+                .onSuccess { count ->
+                    if (count > 0) {
+                        logAudit(
+                            wsId,
+                            if (isAuto) "AUTO_CLEANUP_ARCHIVE" else "PURGE_ARCHIVE",
+                            AuditCategory.ARCHIVE,
+                            "Arsip Kedaluwarsa",
+                            "Membersihkan $count arsip sesi yang telah melewati masa simpan ${AppConfig.ARCHIVE_RETENTION_DAYS} hari"
+                        )
+                        _events.tryEmit("$count arsip kedaluwarsa telah dibersihkan.")
+                    } else if (!isAuto) {
+                        _events.tryEmit("Tidak ada arsip yang kedaluwarsa.")
+                    }
+                }
+                .onFailure { err ->
+                    if (!isAuto) {
+                        _events.tryEmit(err.localizedMessage ?: "Gagal membersihkan arsip kedaluwarsa.")
+                    }
+                }
+        }
+    }
+
     fun deleteSession(session: OpnameSession, onDeleted: () -> Unit = {}) {
         if (!isAdmin.value) {
             _events.tryEmit(ADMIN_ONLY_DELETE_MSG)
@@ -1395,6 +1456,13 @@ class StokOpnameViewModel(
                         val data = ExcelExporter.buildSessionWorkbookBytes(session, entries)
                         name to data
                     }
+                    logAudit(
+                        wsId,
+                        "EXPORT_EXCEL",
+                        AuditCategory.SESSION,
+                        fileName,
+                        "Mengekspor sesi \"${session.title}\" (${entries.size} baris) ke Excel"
+                    )
                     onReady(fileName, bytes)
                 }.onFailure { err ->
                     _events.tryEmit(err.localizedMessage ?: "Gagal menyiapkan data ekspor.")
@@ -1458,6 +1526,13 @@ class StokOpnameViewModel(
                     val data = ExcelExporter.buildRecapWorkbookBytes(pairs)
                     name to data
                 }
+                logAudit(
+                    wsId,
+                    "EXPORT_EXCEL_ALL",
+                    AuditCategory.SESSION,
+                    fileName,
+                    "Mengekspor rekap ${pairs.size} sesi opname ke Excel"
+                )
                 onReady(fileName, bytes)
             } catch (e: CancellationException) {
                 throw e

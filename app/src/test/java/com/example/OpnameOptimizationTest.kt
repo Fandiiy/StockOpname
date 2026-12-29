@@ -270,7 +270,7 @@ class OpnameOptimizationTest {
         val sheet2 = zipEntries["xl/worksheets/sheet2.xml"].orEmpty()
         assertTrue(sheet2.contains("SESUAI"))
         assertTrue(sheet2.contains("TEMUAN"))
-        assertTrue(sheet2.contains("I5-H5"))
+        assertTrue(sheet2.contains("J5-I5"))
         // Sheet 3 should mark unlisted row with TEMUAN status.
         val sheet3 = zipEntries["xl/worksheets/sheet3.xml"].orEmpty()
         assertTrue(sheet3.contains("TEMUAN"))

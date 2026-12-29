@@ -25,6 +25,7 @@ import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.RestoreFromTrash
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.ButtonDefaults
@@ -75,6 +76,7 @@ fun AuditArchiveScreen(
     onBack: () -> Unit,
     onRestoreArchive: (ArchivedSession) -> Unit,
     onPurgeArchive: (ArchivedSession) -> Unit,
+    onCleanupExpired: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     BackHandler { onBack() }
@@ -156,7 +158,8 @@ fun AuditArchiveScreen(
             ArchivedSessionsTab(
                 archivedSessionsState = archivedSessionsState,
                 onRestore = onRestoreArchive,
-                onRequestPurge = { pendingPurgeArchive = it }
+                onRequestPurge = { pendingPurgeArchive = it },
+                onCleanupExpired = onCleanupExpired
             )
         }
     }
@@ -390,7 +393,8 @@ private fun AuditLogCard(log: AuditLogEntry) {
 private fun ArchivedSessionsTab(
     archivedSessionsState: UiState<SyncSnapshot<List<ArchivedSession>>>,
     onRestore: (ArchivedSession) -> Unit,
-    onRequestPurge: (ArchivedSession) -> Unit
+    onRequestPurge: (ArchivedSession) -> Unit,
+    onCleanupExpired: () -> Unit
 ) {
     val semantic = LocalSemanticColors.current
     when (archivedSessionsState) {
@@ -413,6 +417,11 @@ private fun ArchivedSessionsTab(
 
         is UiState.Success -> {
             val items = archivedSessionsState.data.items
+            val nowMs = System.currentTimeMillis()
+            val expiredCount = items.count { archive ->
+                val expMs = archive.expiresAt?.toDate()?.time ?: 0L
+                expMs in 1..nowMs
+            }
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(16.dp),
@@ -430,6 +439,44 @@ private fun ArchivedSessionsTab(
                             color = semantic.info,
                             modifier = Modifier.padding(12.dp)
                         )
+                    }
+                }
+
+                if (expiredCount > 0) {
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "$expiredCount arsip telah melewati batas simpan 30 hari.",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                OutlinedButton(
+                                    onClick = onCleanupExpired,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.6f)),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("archive_cleanup_expired_button")
+                                ) {
+                                    Icon(Icons.Rounded.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Bersihkan")
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -500,6 +547,32 @@ private fun ArchivedSessionCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+                val expiryBadge = remember(archive.expiresAt) { computeExpiryBadge(archive.expiresAt) }
+                if (expiryBadge != null) {
+                    val semantic = LocalSemanticColors.current
+                    val bgColor = when {
+                        expiryBadge.isExpired -> MaterialTheme.colorScheme.errorContainer
+                        expiryBadge.isSoon -> semantic.warningContainer
+                        else -> MaterialTheme.colorScheme.secondaryContainer
+                    }
+                    val fgColor = when {
+                        expiryBadge.isExpired -> MaterialTheme.colorScheme.error
+                        expiryBadge.isSoon -> semantic.warning
+                        else -> MaterialTheme.colorScheme.onSecondaryContainer
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = bgColor,
+                        modifier = Modifier.padding(start = 8.dp)
+                    ) {
+                        Text(
+                            text = expiryBadge.label,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = fgColor,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
             }
             Text(
                 text = "Counter: ${archive.picCounter}  •  Checker: ${archive.picChecker}",
@@ -543,6 +616,26 @@ private fun ArchivedSessionCard(
             }
         }
     }
+}
+
+private data class ExpiryBadgeInfo(
+    val label: String,
+    val isExpired: Boolean,
+    val isSoon: Boolean
+)
+
+private fun computeExpiryBadge(expiresAt: Timestamp?): ExpiryBadgeInfo? {
+    val expMs = expiresAt?.toDate()?.time ?: return null
+    val diffMs = expMs - System.currentTimeMillis()
+    if (diffMs <= 0L) {
+        return ExpiryBadgeInfo("Kedaluwarsa", isExpired = true, isSoon = false)
+    }
+    val daysLeft = ((diffMs + 86_399_999L) / 86_400_000L).toInt().coerceAtLeast(1)
+    return ExpiryBadgeInfo(
+        label = "Sisa $daysLeft hari",
+        isExpired = false,
+        isSoon = daysLeft <= 7
+    )
 }
 
 private fun formatTimestamp(ts: Timestamp?): String {

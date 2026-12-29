@@ -94,23 +94,32 @@ object ExcelExporter {
     ) {
         val exportedAt = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale("id", "ID")).format(Date())
         val itemSummaries = OpnameAggregations.summarizeByItem(entries)
+        val customerSummaries = OpnameAggregations.summarizeByCustomer(entries)
+        val hasCustomerSheet = customerSummaries.isNotEmpty()
+        val sheetNames = buildList {
+            add("Ringkasan Opname")
+            add("Rekap Per Item")
+            add("Detail Stok Aktual")
+            if (hasCustomerSheet) add("Rekap Customer DPIL-MFG")
+        }
+        val sheetCount = sheetNames.size
         val sheet1Xml = buildSummarySheetXml(session, entries, itemSummaries, exportedAt)
         val sheet2Xml = buildItemSummarySheetXml(session, itemSummaries)
         val sheet3Xml = buildDetailSheetXml(session, entries)
+        val sheet4Xml = if (hasCustomerSheet) buildCustomerRecapSheetXml(session, customerSummaries) else null
 
         ZipOutputStream(outputStream).use { zip ->
-            addZipText(zip, "[Content_Types].xml", contentTypesXml(3))
+            addZipText(zip, "[Content_Types].xml", contentTypesXml(sheetCount))
             addZipText(zip, "_rels/.rels", rootRelsXml())
-            addZipText(
-                zip,
-                "xl/workbook.xml",
-                workbookXml(listOf("Ringkasan Opname", "Rekap Per Item", "Detail Stok Aktual"))
-            )
-            addZipText(zip, "xl/_rels/workbook.xml.rels", workbookRelsXml(3))
+            addZipText(zip, "xl/workbook.xml", workbookXml(sheetNames))
+            addZipText(zip, "xl/_rels/workbook.xml.rels", workbookRelsXml(sheetCount))
             addZipText(zip, "xl/styles.xml", stylesXml())
             addZipText(zip, "xl/worksheets/sheet1.xml", sheet1Xml)
             addZipText(zip, "xl/worksheets/sheet2.xml", sheet2Xml)
             addZipText(zip, "xl/worksheets/sheet3.xml", sheet3Xml)
+            if (sheet4Xml != null) {
+                addZipText(zip, "xl/worksheets/sheet4.xml", sheet4Xml)
+            }
         }
     }
 
@@ -510,6 +519,123 @@ object ExcelExporter {
 
         sb.append("</sheetData>")
         sb.append("""<mergeCells count="2"><mergeCell ref="A1:L1"/><mergeCell ref="A2:L2"/></mergeCells>""")
+        sb.append("</worksheet>")
+        return sb.toString()
+    }
+
+    private fun buildCustomerRecapSheetXml(
+        session: OpnameSession,
+        customerSummaries: List<CustomerOpnameSummary>
+    ): String {
+        val sb = StringBuilder()
+        sb.append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
+        sb.append("""<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">""")
+        sb.append("""<sheetViews><sheetView workbookViewId="0"><pane ySplit="4" topLeftCell="A5" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>""")
+        sb.append(
+            """<cols>""" +
+                """<col min="1" max="1" width="6" customWidth="1"/>""" +
+                """<col min="2" max="2" width="28" customWidth="1"/>""" +
+                """<col min="3" max="3" width="12" customWidth="1"/>""" +
+                """<col min="4" max="4" width="12" customWidth="1"/>""" +
+                """<col min="5" max="5" width="14" customWidth="1"/>""" +
+                """<col min="6" max="6" width="14" customWidth="1"/>""" +
+                """<col min="7" max="7" width="14" customWidth="1"/>""" +
+                """<col min="8" max="8" width="11" customWidth="1"/>""" +
+                """<col min="9" max="9" width="11" customWidth="1"/>""" +
+                """<col min="10" max="10" width="11" customWidth="1"/>""" +
+                """<col min="11" max="11" width="11" customWidth="1"/>""" +
+                """</cols>"""
+        )
+        sb.append("<sheetData>")
+
+        sb.append(rowXml(1, listOf(strCell("A1", "REKAP CUSTOMER DPIL-MFG — ${session.title} (${session.sessionDate})", STYLE_TITLE))))
+        sb.append(
+            rowXml(
+                2,
+                listOf(
+                    strCell(
+                        "A2",
+                        "Khusus item Gudang DPIL dengan Location MFG. Qty Sistem dihitung 1x per item unik di tiap customer.",
+                        STYLE_SUBTITLE
+                    )
+                )
+            )
+        )
+
+        val headers = listOf(
+            "No", "Customer", "Item Unik", "Jml Baris", "Qty Sistem",
+            "Total Aktual", "Selisih Akhir", "Sesuai", "Lebih", "Kurang", "Temuan"
+        )
+        sb.append(
+            rowXml(
+                4,
+                headers.mapIndexed { idx, label ->
+                    strCell("${colLetter(idx)}4", label, STYLE_HEADER)
+                }
+            )
+        )
+
+        var rowIdx = 5
+        customerSummaries.forEachIndexed { index, summary ->
+            val varianceStyle = when {
+                QtyUtils.isZero(summary.netVariance) -> STYLE_OK
+                summary.netVariance > 0.0 -> STYLE_WARN
+                else -> STYLE_ERR
+            }
+            sb.append(
+                rowXml(
+                    rowIdx,
+                    listOf(
+                        numCell("A$rowIdx", (index + 1).toDouble(), STYLE_NUMBER_CENTER),
+                        strCell("B$rowIdx", summary.customer, STYLE_TEXT),
+                        numCell("C$rowIdx", summary.uniqueItemCount.toDouble(), STYLE_NUMBER_CENTER),
+                        numCell("D$rowIdx", summary.lineCount.toDouble(), STYLE_NUMBER_CENTER),
+                        numCell("E$rowIdx", summary.systemQty, STYLE_NUMBER),
+                        numCell("F$rowIdx", summary.totalActualQty, STYLE_NUMBER),
+                        formulaCell("G$rowIdx", "F$rowIdx-E$rowIdx", summary.netVariance, varianceStyle),
+                        numCell("H$rowIdx", summary.matchedItems.toDouble(), STYLE_OK),
+                        numCell("I$rowIdx", summary.surplusItems.toDouble(), STYLE_WARN),
+                        numCell("J$rowIdx", summary.shortageItems.toDouble(), STYLE_ERR),
+                        numCell("K$rowIdx", summary.unlistedItems.toDouble(), STYLE_WARN)
+                    )
+                )
+            )
+            rowIdx++
+        }
+
+        if (customerSummaries.isNotEmpty()) {
+            val lastDataRow = rowIdx - 1
+            val totalItems = customerSummaries.sumOf { it.uniqueItemCount }.toDouble()
+            val totalLines = customerSummaries.sumOf { it.lineCount }.toDouble()
+            val totalSys = QtyUtils.roundQty(customerSummaries.sumOf { it.systemQty })
+            val totalAct = QtyUtils.roundQty(customerSummaries.sumOf { it.totalActualQty })
+            val totalVar = QtyUtils.computeVariance(totalAct, totalSys)
+            val totalMatched = customerSummaries.sumOf { it.matchedItems }.toDouble()
+            val totalSurplus = customerSummaries.sumOf { it.surplusItems }.toDouble()
+            val totalShortage = customerSummaries.sumOf { it.shortageItems }.toDouble()
+            val totalUnlisted = customerSummaries.sumOf { it.unlistedItems }.toDouble()
+            sb.append(
+                rowXml(
+                    rowIdx,
+                    listOf(
+                        strCell("A$rowIdx", "", STYLE_TOTAL_LABEL),
+                        strCell("B$rowIdx", "TOTAL DPIL-MFG", STYLE_TOTAL_LABEL),
+                        formulaCell("C$rowIdx", "SUM(C5:C$lastDataRow)", totalItems, STYLE_TOTAL_NUM),
+                        formulaCell("D$rowIdx", "SUM(D5:D$lastDataRow)", totalLines, STYLE_TOTAL_NUM),
+                        formulaCell("E$rowIdx", "SUM(E5:E$lastDataRow)", totalSys, STYLE_TOTAL_NUM),
+                        formulaCell("F$rowIdx", "SUM(F5:F$lastDataRow)", totalAct, STYLE_TOTAL_NUM),
+                        formulaCell("G$rowIdx", "SUM(G5:G$lastDataRow)", totalVar, STYLE_TOTAL_NUM),
+                        formulaCell("H$rowIdx", "SUM(H5:H$lastDataRow)", totalMatched, STYLE_TOTAL_NUM),
+                        formulaCell("I$rowIdx", "SUM(I5:I$lastDataRow)", totalSurplus, STYLE_TOTAL_NUM),
+                        formulaCell("J$rowIdx", "SUM(J5:J$lastDataRow)", totalShortage, STYLE_TOTAL_NUM),
+                        formulaCell("K$rowIdx", "SUM(K5:K$lastDataRow)", totalUnlisted, STYLE_TOTAL_NUM)
+                    )
+                )
+            )
+        }
+
+        sb.append("</sheetData>")
+        sb.append("""<mergeCells count="2"><mergeCell ref="A1:K1"/><mergeCell ref="A2:K2"/></mergeCells>""")
         sb.append("</worksheet>")
         return sb.toString()
     }

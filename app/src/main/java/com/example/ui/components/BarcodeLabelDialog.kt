@@ -4,6 +4,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -48,14 +49,17 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.AppConfig
 import com.example.data.BarcodeGenerator
+import com.example.data.BarcodeGenerator.LabelFormat
 import com.example.data.MasterItem
 import com.example.data.MasterItemDraft
+import com.example.data.QrCodeGenerator
 import com.example.ui.theme.MonoStyle
 
 /**
- * Crisp inline Compose Code 128B barcode preview card rendered directly on white background
- * so physical scanners can even read directly off the phone screen.
+ * Crisp inline Compose barcode / QR preview card rendered directly on white background
+ * so physical scanners and phone cameras can read directly off the screen.
  */
 @Composable
 fun InlineBarcodePreview(
@@ -64,11 +68,24 @@ fun InlineBarcodePreview(
     um: String = "",
     location: String = "",
     gudang: String = "",
+    customer: String = "",
     showDetails: Boolean = true,
+    format: LabelFormat = LabelFormat.CODE128,
     modifier: Modifier = Modifier
 ) {
     val cleanCode = remember(itemCode) { BarcodeGenerator.sanitizeItemCode(itemCode) }
-    val modules = remember(cleanCode) { BarcodeGenerator.encodeCode128B(cleanCode) }
+    val resolvedFormat = remember(cleanCode, format) {
+        BarcodeGenerator.resolveLabelFormat(cleanCode, format)
+    }
+    val barcodeModules = remember(cleanCode, resolvedFormat) {
+        if (resolvedFormat == LabelFormat.CODE128) BarcodeGenerator.encodeCode128B(cleanCode) else null
+    }
+    val qrMatrix = remember(cleanCode, resolvedFormat) {
+        if (resolvedFormat == LabelFormat.QR) QrCodeGenerator.encode(cleanCode) else null
+    }
+    val normCustomer = remember(gudang, location, customer) {
+        AppConfig.normalizeCustomerForItem(gudang, location, customer)
+    }
 
     Surface(
         shape = RoundedCornerShape(14.dp),
@@ -97,7 +114,8 @@ fun InlineBarcodePreview(
                 val meta = listOfNotNull(
                     um.takeIf { it.isNotBlank() }?.let { "U/M: $it" },
                     location.takeIf { it.isNotBlank() }?.let { "Loc: $it" },
-                    gudang.takeIf { it.isNotBlank() }?.let { "Gdg: $it" }
+                    gudang.takeIf { it.isNotBlank() }?.let { "Gdg: $it" },
+                    normCustomer.takeIf { it.isNotBlank() }?.let { "Cust: $it" }
                 ).joinToString(" • ")
                 if (meta.isNotBlank()) {
                     Text(
@@ -111,51 +129,101 @@ fun InlineBarcodePreview(
                 }
             }
 
-            if (modules == null) {
-                Text(
-                    text = "Masukkan Item Code untuk menampilkan barcode",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFF64748B),
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(vertical = 22.dp)
-                )
-            } else {
-                Canvas(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(if (showDetails) 82.dp else 64.dp)
-                ) {
-                    val moduleWidth = size.width / modules.size.toFloat()
-                    var i = 0
-                    while (i < modules.size) {
-                        if (modules[i]) {
-                            val start = i
-                            while (i < modules.size && modules[i]) i++
-                            drawRect(
-                                color = Color.Black,
-                                topLeft = Offset(x = start * moduleWidth, y = 0f),
-                                size = Size(width = (i - start) * moduleWidth, height = size.height)
-                            )
-                        } else {
-                            i++
+            when {
+                cleanCode.isEmpty() -> {
+                    Text(
+                        text = "Masukkan Item Code untuk menampilkan label",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFF64748B),
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(vertical = 22.dp)
+                    )
+                }
+                resolvedFormat == LabelFormat.QR && qrMatrix != null -> {
+                    Canvas(
+                        modifier = Modifier
+                            .size(164.dp)
+                            .padding(vertical = 4.dp)
+                    ) {
+                        val quiet = QrCodeGenerator.DEFAULT_QUIET_ZONE
+                        val total = qrMatrix.size + quiet * 2
+                        val side = minOf(size.width, size.height)
+                        val modPx = side / total.toFloat()
+                        val ox = (size.width - side) / 2f
+                        val oy = (size.height - side) / 2f
+                        drawRect(color = Color.White, topLeft = Offset(ox, oy), size = Size(side, side))
+                        for (r in 0 until qrMatrix.size) {
+                            var c = 0
+                            while (c < qrMatrix.size) {
+                                if (qrMatrix.modules[r][c]) {
+                                    val start = c
+                                    while (c < qrMatrix.size && qrMatrix.modules[r][c]) c++
+                                    drawRect(
+                                        color = Color.Black,
+                                        topLeft = Offset(ox + (start + quiet) * modPx, oy + (r + quiet) * modPx),
+                                        size = Size((c - start) * modPx, modPx)
+                                    )
+                                } else {
+                                    c++
+                                }
+                            }
                         }
                     }
+                    Text(
+                        text = "$cleanCode  [QR]",
+                        style = MonoStyle.copy(fontWeight = FontWeight.Bold),
+                        color = Color(0xFF0F172A),
+                        textAlign = TextAlign.Center
+                    )
                 }
-                Text(
-                    text = cleanCode,
-                    style = MonoStyle.copy(fontWeight = FontWeight.Bold),
-                    color = Color(0xFF0F172A),
-                    textAlign = TextAlign.Center
-                )
+                barcodeModules != null -> {
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(if (showDetails) 88.dp else 68.dp)
+                    ) {
+                        val moduleWidth = size.width / barcodeModules.size.toFloat()
+                        var i = 0
+                        while (i < barcodeModules.size) {
+                            if (barcodeModules[i]) {
+                                val start = i
+                                while (i < barcodeModules.size && barcodeModules[i]) i++
+                                drawRect(
+                                    color = Color.Black,
+                                    topLeft = Offset(x = start * moduleWidth, y = 0f),
+                                    size = Size(width = (i - start) * moduleWidth, height = size.height)
+                                )
+                            } else {
+                                i++
+                            }
+                        }
+                    }
+                    Text(
+                        text = "$cleanCode  [C128]",
+                        style = MonoStyle.copy(fontWeight = FontWeight.Bold),
+                        color = Color(0xFF0F172A),
+                        textAlign = TextAlign.Center
+                    )
+                }
+                else -> {
+                    Text(
+                        text = "Kode barang terlalu panjang atau tidak didukung.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFF64748B),
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(vertical = 22.dp)
+                    )
+                }
             }
         }
     }
 }
 
 /**
- * Full Barcode Generator & Label Studio dialog:
+ * Full Barcode & QR Code Label Studio dialog:
  * - Works for an existing MasterItem OR free-form Item Code entry.
- * - Live Code 128B preview + Detail/Compact toggle.
+ * - Live Auto / QR Code / Code 128B preview + Detail/Compact toggle.
+ * - Customer field automatically enabled for DPIL + MFG items.
  * - Save PNG (SAF), Share PNG (FileProvider), Print Label (Android PrintManager),
  *   and optional one-tap Save to Master Data when generating a brand-new code.
  */
@@ -173,10 +241,16 @@ fun BarcodeGeneratorDialog(
     var um by remember { mutableStateOf(initialItem?.um?.ifBlank { "Pcs" } ?: "Pcs") }
     var location by remember { mutableStateOf(initialItem?.location.orEmpty()) }
     var gudang by remember { mutableStateOf(initialItem?.gudang.orEmpty()) }
+    var customer by remember { mutableStateOf(initialItem?.customer.orEmpty()) }
     var showDetails by remember { mutableStateOf(true) }
+    var selectedFormat by remember { mutableStateOf(LabelFormat.AUTO) }
     var pendingPngBytes by remember { mutableStateOf<ByteArray?>(null) }
 
     val cleanCode = remember(itemCode) { BarcodeGenerator.sanitizeItemCode(itemCode) }
+    val effectiveFormat = remember(cleanCode, selectedFormat) {
+        BarcodeGenerator.resolveLabelFormat(cleanCode, selectedFormat)
+    }
+    val isDpilMfg = AppConfig.isDpilMfg(gudang, location)
 
     val savePngLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("image/png")
@@ -186,7 +260,7 @@ fun BarcodeGeneratorDialog(
         if (uri != null && bytes != null) {
             try {
                 context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
-                onMessage("Label barcode tersimpan sebagai PNG.")
+                onMessage("Label ${effectiveFormat.label} tersimpan sebagai PNG.")
             } catch (e: Exception) {
                 onMessage("Gagal menyimpan PNG: ${e.localizedMessage ?: "error"}")
             }
@@ -197,7 +271,7 @@ fun BarcodeGeneratorDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
-                text = if (initialItem != null) "Label Barcode" else "Buat Barcode dari Item Code",
+                text = if (initialItem != null) "Label Barcode / QR" else "Buat Label Barcode / QR",
                 style = MaterialTheme.typography.titleLarge
             )
         },
@@ -214,8 +288,36 @@ fun BarcodeGeneratorDialog(
                     um = um,
                     location = location,
                     gudang = gudang,
-                    showDetails = showDetails
+                    customer = customer,
+                    showDetails = showDetails,
+                    format = selectedFormat
                 )
+
+                Text(
+                    text = if (selectedFormat == LabelFormat.AUTO) {
+                        "Mode Auto: memilih QR Code untuk kode ≥ ${BarcodeGenerator.AUTO_QR_MIN_LENGTH} karakter (sekarang: ${effectiveFormat.label})"
+                    } else {
+                        "Format aktif: ${effectiveFormat.label}"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    LabelFormat.entries.forEach { fmt ->
+                        FilterChip(
+                            selected = selectedFormat == fmt,
+                            onClick = { selectedFormat = fmt },
+                            label = { Text(fmt.label) },
+                            modifier = Modifier.testTag("barcode_format_${fmt.name.lowercase()}")
+                        )
+                    }
+                }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -230,7 +332,7 @@ fun BarcodeGeneratorDialog(
                     FilterChip(
                         selected = !showDetails,
                         onClick = { showDetails = false },
-                        label = { Text("Hanya Barcode") },
+                        label = { Text("Kode Saja") },
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -282,6 +384,15 @@ fun BarcodeGeneratorDialog(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    if (isDpilMfg) {
+                        OutlinedTextField(
+                            value = customer,
+                            onValueChange = { customer = it.take(120) },
+                            label = { Text("Customer (DPIL + MFG)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                 }
 
                 // Export actions row
@@ -298,11 +409,16 @@ fun BarcodeGeneratorDialog(
                                 um = um,
                                 location = location,
                                 gudang = gudang,
-                                showDetails = showDetails
+                                customer = customer,
+                                showDetails = showDetails,
+                                format = selectedFormat
                             )
                             if (bmp != null) {
                                 pendingPngBytes = BarcodeGenerator.bitmapToPngBytes(bmp)
-                                savePngLauncher.launch(BarcodeGenerator.suggestedPngFileName(cleanCode))
+                                bmp.recycle()
+                                savePngLauncher.launch(
+                                    BarcodeGenerator.suggestedPngFileName(cleanCode, selectedFormat)
+                                )
                             }
                         },
                         modifier = Modifier
@@ -322,22 +438,23 @@ fun BarcodeGeneratorDialog(
                                 um = um,
                                 location = location,
                                 gudang = gudang,
-                                showDetails = showDetails
+                                customer = customer,
+                                showDetails = showDetails,
+                                format = selectedFormat
                             )
                             if (bmp != null) {
                                 try {
                                     val bytes = BarcodeGenerator.bitmapToPngBytes(bmp)
-                                    val file = BarcodeGenerator.saveTempPng(
-                                        context,
-                                        BarcodeGenerator.suggestedPngFileName(cleanCode),
-                                        bytes
-                                    )
+                                    val fileName = BarcodeGenerator.suggestedPngFileName(cleanCode, selectedFormat)
+                                    val file = BarcodeGenerator.saveTempPng(context, fileName, bytes)
                                     val share = BarcodeGenerator.createSharePngIntent(context, file, cleanCode)
                                     context.startActivity(
-                                        android.content.Intent.createChooser(share, "Bagikan Label Barcode")
+                                        android.content.Intent.createChooser(share, "Bagikan Label ${effectiveFormat.label}")
                                     )
                                 } catch (e: Exception) {
-                                    onMessage("Gagal membagikan barcode: ${e.localizedMessage ?: "error"}")
+                                    onMessage("Gagal membagikan label: ${e.localizedMessage ?: "error"}")
+                                } finally {
+                                    bmp.recycle()
                                 }
                             }
                         },
@@ -360,10 +477,12 @@ fun BarcodeGeneratorDialog(
                             um = um,
                             location = location,
                             gudang = gudang,
-                            showDetails = showDetails
+                            customer = customer,
+                            showDetails = showDetails,
+                            format = selectedFormat
                         )
                         if (bmp != null) {
-                            BarcodeGenerator.printLabel(context, bmp, "Label_$cleanCode")
+                            BarcodeGenerator.printLabel(context, bmp, "Label_${effectiveFormat.name}_$cleanCode")
                         }
                     },
                     modifier = Modifier
@@ -372,7 +491,7 @@ fun BarcodeGeneratorDialog(
                 ) {
                     Icon(Icons.Rounded.Print, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Cetak Label Barcode")
+                    Text("Cetak Label ${effectiveFormat.label}")
                 }
 
                 if (initialItem == null && onSaveToMaster != null && cleanCode.isNotEmpty() && description.isNotBlank()) {
@@ -385,7 +504,8 @@ fun BarcodeGeneratorDialog(
                                     um = um.trim().ifBlank { "Pcs" },
                                     location = location.trim(),
                                     gudang = gudang.trim(),
-                                    qty = 0.0
+                                    qty = 0.0,
+                                    customer = AppConfig.normalizeCustomerForItem(gudang, location, customer)
                                 )
                             )
                             onDismiss()
