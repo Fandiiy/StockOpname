@@ -44,6 +44,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -57,6 +58,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -119,10 +122,14 @@ private data class PendingExport(
 
 @Composable
 private fun AppContent() {
-    val appContext = LocalContext.current.applicationContext
+    val context = LocalContext.current
+    val appContext = context.applicationContext
+    val appScope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
     var isVerifyingLoginGate by remember { mutableStateOf(false) }
     var authBlockedMessage by remember { mutableStateOf<String?>(null) }
+    var loginSessionNonce by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
@@ -132,7 +139,10 @@ private fun AppContent() {
 
     DisposableEffect(Unit) {
         val listener = FirebaseAuth.AuthStateListener { auth ->
-            currentUser = auth.currentUser
+            val nextUser = auth.currentUser
+            if (nextUser == null || !isVerifyingLoginGate) {
+                currentUser = nextUser
+            }
         }
         Firebase.auth.addAuthStateListener(listener)
         onDispose { Firebase.auth.removeAuthStateListener(listener) }
@@ -152,19 +162,32 @@ private fun AppContent() {
             onAuthSuccess = {
                 authBlockedMessage = null
                 isVerifyingLoginGate = false
+                loginSessionNonce++
                 currentUser = Firebase.auth.currentUser
             }
         )
     } else {
-        key(user.uid) {
+        key(user.uid, loginSessionNonce) {
             StokOpnameShell(
                 currentUserId = user.uid,
+                sessionNonce = loginSessionNonce,
                 userEmail = user.email.orEmpty(),
                 userName = user.displayName.orEmpty(),
+                onRequestSignOut = {
+                    authBlockedMessage = null
+                    isVerifyingLoginGate = false
+                    signOut(credentialManager, appScope) {
+                        loginSessionNonce++
+                        currentUser = null
+                    }
+                },
                 onForceSignOutWithMessage = { msg ->
                     authBlockedMessage = msg
                     isVerifyingLoginGate = false
-                    currentUser = null
+                    signOut(credentialManager, appScope) {
+                        loginSessionNonce++
+                        currentUser = null
+                    }
                 }
             )
         }
@@ -174,16 +197,28 @@ private fun AppContent() {
 @Composable
 private fun StokOpnameShell(
     currentUserId: String,
+    sessionNonce: Int,
     userEmail: String,
     userName: String,
+    onRequestSignOut: () -> Unit,
     onForceSignOutWithMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
+
+    val sessionViewModelStore = remember(currentUserId, sessionNonce) { ViewModelStore() }
+    DisposableEffect(sessionViewModelStore) {
+        onDispose { sessionViewModelStore.clear() }
+    }
+    val sessionOwner = remember(sessionViewModelStore) {
+        object : ViewModelStoreOwner {
+            override val viewModelStore: ViewModelStore = sessionViewModelStore
+        }
+    }
 
     val viewModel: StokOpnameViewModel = viewModel(
-        key = currentUserId,
+        viewModelStoreOwner = sessionOwner,
+        key = "${currentUserId}_$sessionNonce",
         factory = viewModelFactory {
             initializer {
                 val app = checkNotNull(this[APPLICATION_KEY]) {
@@ -212,10 +247,9 @@ private fun StokOpnameShell(
 
         is WorkspaceAccessState.Unauthorized -> {
             CheckingAccessScreen()
-            LaunchedEffect(access.email) {
+            LaunchedEffect(currentUserId, sessionNonce, access.email) {
                 val msg = "Akun ${access.email.ifBlank { userEmail }} belum didaftarkan atau aksesnya telah dicabut oleh Admin. Hubungi Admin Utama (${AppConfig.DEFAULT_ADMIN_EMAIL}) untuk mendaftarkan email Anda."
                 onForceSignOutWithMessage(msg)
-                signOut(credentialManager, scope)
             }
             return
         }
@@ -681,7 +715,7 @@ private fun StokOpnameShell(
                                                     showRoleManagement = false
                                                     showAuditArchive = false
                                                     viewModel.selectSession(null)
-                                                    signOut(credentialManager, scope)
+                                                    onRequestSignOut()
                                                 },
                                                 modifier = contentMod
                                             )

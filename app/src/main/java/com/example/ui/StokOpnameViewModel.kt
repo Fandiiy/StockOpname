@@ -13,10 +13,12 @@ import com.example.data.ExcelExporter
 import com.example.data.MasterItem
 import com.example.data.MasterItemDraft
 import com.example.data.MemberDraft
+import com.example.data.MemberInvite
 import com.example.data.NetworkMonitor
 import com.example.data.OperationProgress
 import com.example.data.OpnameEntry
 import com.example.data.OpnameSession
+import com.example.data.PrimaryWorkspaceConfig
 import com.example.data.QtyUtils
 import com.example.data.SessionDraft
 import com.example.data.SessionStatus
@@ -54,10 +56,63 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicInteger
+
+internal data class MemberInvitesResult(
+    val snapshot: SyncSnapshot<List<MemberInvite>> = SyncSnapshot(emptyList()),
+    val hasError: Boolean = false
+)
+
+internal fun resolveMemberWorkspaceAccess(
+    primaryCfg: PrimaryWorkspaceConfig?,
+    invitesResult: MemberInvitesResult,
+    isOnline: Boolean,
+    cachedWorkspace: WorkspaceInfo?,
+    email: String,
+    displayName: String
+): WorkspaceAccessState {
+    val invites = invitesResult.snapshot.items
+    val primaryWsId = primaryCfg?.workspaceId
+    val chosen = if (!primaryWsId.isNullOrBlank()) {
+        invites.firstOrNull { it.workspaceId == primaryWsId }
+    } else {
+        invites.firstOrNull()
+    }
+    if (chosen != null) {
+        val liveTitle = primaryCfg?.workspaceTitle?.takeIf { it.isNotBlank() }
+            ?: chosen.workspaceTitle.ifBlank { AppConfig.DEFAULT_WORKSPACE_TITLE }
+        return WorkspaceAccessState.Authorized(
+            WorkspaceInfo(
+                workspaceId = chosen.workspaceId,
+                title = liveTitle,
+                ownerEmail = chosen.ownerEmail.ifBlank { AppConfig.DEFAULT_ADMIN_EMAIL },
+                role = chosen.parsedRole,
+                isOwner = false
+            )
+        )
+    }
+    if (invitesResult.hasError) {
+        return cachedWorkspace
+            ?.let { WorkspaceAccessState.Authorized(it) }
+            ?: WorkspaceAccessState.Checking
+    }
+    if (invitesResult.snapshot.isFromCache && isOnline) {
+        return cachedWorkspace
+            ?.let { WorkspaceAccessState.Authorized(it) }
+            ?: WorkspaceAccessState.Checking
+    }
+    if (!isOnline && cachedWorkspace != null) {
+        return WorkspaceAccessState.Authorized(cachedWorkspace)
+    }
+    return WorkspaceAccessState.Unauthorized(
+        email = email,
+        displayName = displayName
+    )
+}
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class StokOpnameViewModel(
@@ -147,46 +202,52 @@ class StokOpnameViewModel(
             .flatMapLatest {
                 combine(
                     repository.observePrimaryWorkspaceConfig().onStart { emit(null) },
-                    repository.observeMemberInvites(normalizedEmail)
+                    repository.observeMemberInvitesSnapshot(normalizedEmail)
+                        .map { MemberInvitesResult(snapshot = it, hasError = false) }
+                        .retryWhen { error, attempt ->
+                            val firestoreError = generateSequence(error) { it.cause }
+                                .filterIsInstance<FirebaseFirestoreException>()
+                                .firstOrNull()
+                            if (firestoreError == null && error is CancellationException) throw error
+                            Log.w(
+                                TAG,
+                                "Gagal memuat status akses akun (percobaan ${attempt + 1})",
+                                firestoreError ?: error
+                            )
+                            if (attempt < 3L) {
+                                delay(350L * (attempt + 1))
+                                true
+                            } else {
+                                false
+                            }
+                        }
                         .catch { error ->
                             val firestoreError = generateSequence(error) { it.cause }
                                 .filterIsInstance<FirebaseFirestoreException>()
                                 .firstOrNull()
                             if (firestoreError == null && error is CancellationException) throw error
-                            Log.w(TAG, "Gagal memuat status akses akun", firestoreError ?: error)
-                            emit(emptyList())
+                            Log.w(TAG, "Status akses akun gagal setelah retry", firestoreError ?: error)
+                            emit(MemberInvitesResult(hasError = true))
                         }
-                ) { primaryCfg, invites ->
-                    val primaryWsId = primaryCfg?.workspaceId
-                    val chosen = if (!primaryWsId.isNullOrBlank()) {
-                        invites.firstOrNull { it.workspaceId == primaryWsId }
-                    } else {
-                        invites.firstOrNull()
-                    }
-                    if (chosen != null) {
-                        val liveTitle = primaryCfg?.workspaceTitle?.takeIf { it.isNotBlank() }
-                            ?: chosen.workspaceTitle.ifBlank { AppConfig.DEFAULT_WORKSPACE_TITLE }
-                        val ws = WorkspaceInfo(
-                            workspaceId = chosen.workspaceId,
-                            title = liveTitle,
-                            ownerEmail = chosen.ownerEmail.ifBlank { AppConfig.DEFAULT_ADMIN_EMAIL },
-                            role = chosen.parsedRole,
-                            isOwner = false
-                        )
-                        saveCachedWorkspace(ws)
-                        WorkspaceAccessState.Authorized(ws)
-                    } else {
-                        val cached = loadCachedWorkspace()
-                        if (!isOnline.value && cached != null) {
-                            WorkspaceAccessState.Authorized(cached)
-                        } else {
-                            clearCachedWorkspace()
-                            WorkspaceAccessState.Unauthorized(
-                                email = normalizedEmail.ifBlank { currentUserEmail },
-                                displayName = currentUserName
-                            )
+                ) { primaryCfg, invitesResult ->
+                    val resolved = resolveMemberWorkspaceAccess(
+                        primaryCfg = primaryCfg,
+                        invitesResult = invitesResult,
+                        isOnline = isOnline.value,
+                        cachedWorkspace = loadCachedWorkspace(),
+                        email = normalizedEmail.ifBlank { currentUserEmail },
+                        displayName = currentUserName
+                    )
+                    when (resolved) {
+                        is WorkspaceAccessState.Authorized -> {
+                            if (!invitesResult.hasError && invitesResult.snapshot.items.isNotEmpty()) {
+                                saveCachedWorkspace(resolved.workspace)
+                            }
                         }
+                        is WorkspaceAccessState.Unauthorized -> clearCachedWorkspace()
+                        WorkspaceAccessState.Checking -> Unit
                     }
+                    resolved
                 }
             }
             .stateIn(

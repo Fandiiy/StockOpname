@@ -20,6 +20,7 @@ import com.google.firebase.firestore.snapshots
 import java.util.Date
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
@@ -205,7 +206,7 @@ class StockRepository(
         }
 
         val source = if (isOnline) Source.SERVER else Source.CACHE
-        return try {
+        suspend fun queryOnce(): AccountAccessCheck {
             val primaryWsId = try {
                 primaryConfigDoc().get(source).await().getString("workspaceId")?.takeIf { it.isNotBlank() }
             } catch (e: CancellationException) {
@@ -223,7 +224,19 @@ class StockRepository(
             } else {
                 invites.isNotEmpty()
             }
-            if (matched) AccountAccessCheck.Allowed else AccountAccessCheck.Denied(email)
+            return if (matched) AccountAccessCheck.Allowed else AccountAccessCheck.Denied(email)
+        }
+
+        return try {
+            val first = queryOnce()
+            if (first is AccountAccessCheck.Denied && isOnline) {
+                // Guard against stale auth token / eventual consistency right after switching accounts.
+                runCatching { auth.currentUser?.getIdToken(true)?.await() }
+                delay(250L)
+                queryOnce()
+            } else {
+                first
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -232,31 +245,39 @@ class StockRepository(
                     "Tidak dapat memverifikasi pendaftaran akun saat offline. Hubungkan internet lalu coba masuk kembali."
                 )
             } else {
-                // Retry once against default source if server had a transient error, otherwise block.
+                // Retry once after forcing an Auth token refresh (common right after logout -> re-login).
                 try {
-                    val cachedSnap = invitesCollection(email).get(Source.CACHE).await()
-                    if (!cachedSnap.isEmpty) {
-                        AccountAccessCheck.Allowed
-                    } else {
+                    runCatching { auth.currentUser?.getIdToken(true)?.await() }
+                    delay(300L)
+                    queryOnce()
+                } catch (retryError: CancellationException) {
+                    throw retryError
+                } catch (retryError: Exception) {
+                    try {
+                        val cachedSnap = invitesCollection(email).get(Source.CACHE).await()
+                        if (!cachedSnap.isEmpty) {
+                            AccountAccessCheck.Allowed
+                        } else {
+                            handleFirestoreError(retryError, OperationType.LIST, "member_invites/$email/workspaces")
+                            AccountAccessCheck.OfflineError(
+                                "Gagal memverifikasi akses akun. Pastikan koneksi internet stabil lalu coba lagi."
+                            )
+                        }
+                    } catch (_: Exception) {
                         handleFirestoreError(e, OperationType.LIST, "member_invites/$email/workspaces")
                         AccountAccessCheck.OfflineError(
                             "Gagal memverifikasi akses akun. Pastikan koneksi internet stabil lalu coba lagi."
                         )
                     }
-                } catch (_: Exception) {
-                    handleFirestoreError(e, OperationType.LIST, "member_invites/$email/workspaces")
-                    AccountAccessCheck.OfflineError(
-                        "Gagal memverifikasi akses akun. Pastikan koneksi internet stabil lalu coba lagi."
-                    )
                 }
             }
         }
     }
 
-    fun observeMemberInvites(userEmail: String): Flow<List<MemberInvite>> = flow {
+    fun observeMemberInvitesSnapshot(userEmail: String): Flow<SyncSnapshot<List<MemberInvite>>> = flow {
         val normalized = userEmail.trim().lowercase()
         if (normalized.isEmpty()) {
-            emit(emptyList())
+            emit(SyncSnapshot(items = emptyList(), isFromCache = false))
             return@flow
         }
         val path = "member_invites/$normalized/workspaces"
@@ -264,7 +285,7 @@ class StockRepository(
             invitesCollection(normalized)
                 .snapshots(MetadataChanges.INCLUDE)
                 .map { snapshot ->
-                    snapshot.documents
+                    val invites = snapshot.documents
                         .mapNotNull { doc ->
                             doc.toObject(
                                 MemberInvite::class.java,
@@ -272,6 +293,11 @@ class StockRepository(
                             )
                         }
                         .sortedBy { it.workspaceTitle.lowercase() }
+                    SyncSnapshot(
+                        items = invites,
+                        hasPendingWrites = snapshot.metadata.hasPendingWrites(),
+                        isFromCache = snapshot.metadata.isFromCache
+                    )
                 }
                 .catch { error ->
                     val firestoreError = generateSequence(error) { it.cause }
@@ -286,6 +312,9 @@ class StockRepository(
                 }
         )
     }
+
+    fun observeMemberInvites(userEmail: String): Flow<List<MemberInvite>> =
+        observeMemberInvitesSnapshot(userEmail).map { it.items }
 
     fun observeWorkspaceMembers(workspaceId: String): Flow<SyncSnapshot<List<WorkspaceMember>>> = flow {
         require(workspaceId.isNotBlank()) { "Workspace ID tidak valid" }

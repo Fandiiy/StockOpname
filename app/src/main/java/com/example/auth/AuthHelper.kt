@@ -121,12 +121,14 @@ fun attemptAutoSignIn(
                 val authResult = Firebase.auth
                     .signInWithCredential(GoogleAuthProvider.getCredential(token, null))
                     .await()
+                runCatching { authResult.user?.getIdToken(true)?.await() }
                 val email = authResult.user?.email.orEmpty()
                 val rejection = verifyRegisteredOrSignOut(context, credentialManager, email)
-                onVerifyingChanged(false)
                 if (rejection == null) {
+                    onVerifyingChanged(false)
                     onAuthSuccess()
                 } else {
+                    onVerifyingChanged(false)
                     onAuthRejected(rejection)
                 }
             } else {
@@ -175,12 +177,14 @@ fun onGoogleSignInClicked(
                 val authResult = Firebase.auth
                     .signInWithCredential(GoogleAuthProvider.getCredential(token, null))
                     .await()
+                runCatching { authResult.user?.getIdToken(true)?.await() }
                 val email = authResult.user?.email.orEmpty()
                 val rejection = verifyRegisteredOrSignOut(context, credentialManager, email)
-                onVerifyingChanged(false)
                 if (rejection == null) {
+                    onVerifyingChanged(false)
                     onAuthSuccess()
                 } else {
+                    onVerifyingChanged(false)
                     onAuthError(rejection)
                 }
             } else {
