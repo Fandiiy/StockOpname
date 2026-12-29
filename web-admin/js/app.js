@@ -76,7 +76,7 @@ import {
   renderMasterView,
   renderMembersView,
   renderReportsSyncView
-} from "./ui-views.js?v=2.2.2";
+} from "./ui-views.js?v=2.2.4";
 import {
   clampQty,
   debounce,

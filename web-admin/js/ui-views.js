@@ -62,52 +62,126 @@ function uniqueSorted(values) {
   return Array.from(seen.values()).sort((a, b) => a.localeCompare(b, "id"));
 }
 
+const AUTH_ICONS = {
+  qr: `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8V6a2 2 0 0 1 2-2h2"/><path d="M4 16v2a2 2 0 0 0 2 2h2"/><path d="M16 4h2a2 2 0 0 1 2 2v2"/><path d="M16 20h2a2 2 0 0 0 2-2v-2"/><path d="M7 12h10"/><rect x="8" y="8" width="2" height="2" fill="currentColor" stroke="none"/><rect x="14" y="8" width="2" height="2" fill="currentColor" stroke="none"/><rect x="8" y="14" width="2" height="2" fill="currentColor" stroke="none"/><rect x="14" y="14" width="2" height="2" fill="currentColor" stroke="none"/></svg>`,
+  cloud: `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/><path d="m9.5 14 2 2 4-4"/></svg>`,
+  table: `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18"/><path d="M9 10v10"/><path d="M15 10v10"/></svg>`,
+  account: `<svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor" aria-hidden="true"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 4a3.5 3.5 0 1 1 0 7 3.5 3.5 0 0 1 0-7zm0 14a8.2 8.2 0 0 1-6.5-3.2c.03-2.16 4.33-3.35 6.5-3.35s6.47 1.19 6.5 3.35A8.2 8.2 0 0 1 12 20z"/></svg>`,
+  settings: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>`
+};
+
+function renderAuthFeatureRow({ iconHtml, tone, title, subtitle }) {
+  return `
+    <div class="auth-feature-row">
+      <div class="auth-feature-icon auth-feature-icon--${tone}">${iconHtml}</div>
+      <div class="auth-feature-copy">
+        <div class="auth-feature-title">${title}</div>
+        <div class="auth-feature-subtitle">${subtitle}</div>
+      </div>
+    </div>
+  `;
+}
+
 export function renderAuthScreen({ configMeta, errorMsg, loadingConfig, needsConfig }) {
+  const isProdConfig = configMeta?.source === "firebase-config.js";
   return `
     <div class="auth-screen">
-      <div class="auth-card">
-        <div class="brand-mark">
-          <div class="brand-icon">SO</div>
-          <div>
-            <div>StokOpname Web Admin</div>
-            <div class="sidebar-sub">Monitoring Real-Time &amp; Manajemen Gudang</div>
+      <div class="auth-shell">
+        <div class="auth-top">
+          <div class="auth-pill">
+            <span class="auth-pill-dot" aria-hidden="true"></span>
+            <span>STOK OPNAME GUDANG</span>
           </div>
+
+          <div class="auth-hero-card">
+            <img
+              src="./auth-hero.jpg"
+              alt="Ilustrasi gudang modern StokOpname"
+              class="auth-hero-img"
+              decoding="async"
+            />
+          </div>
+
+          <div class="auth-heading">
+            <h1>${needsConfig ? "Hubungkan ke Firebase" : "StokOpname"}</h1>
+            <p class="auth-subtitle">
+              ${
+                needsConfig
+                  ? "Masukkan konfigurasi Web App dari proyek Firebase yang sama dengan aplikasi Android untuk mengaktifkan dashboard Web Admin."
+                  : "Catat stok aktual lengkap dengan tanggal, PIC Counter &amp; Checker langsung dari master data."
+              }
+            </p>
+          </div>
+
+          ${
+            needsConfig
+              ? `
+                <div class="auth-meta auth-meta--card">
+                  <div>Proyek: <strong class="mono">${esc(configMeta.projectId)}</strong></div>
+                  <div>Database: <strong class="mono">${esc(configMeta.databaseId)}</strong></div>
+                </div>
+              `
+              : `
+                <div class="auth-features">
+                  ${renderAuthFeatureRow({
+                    iconHtml: AUTH_ICONS.qr,
+                    tone: "primary",
+                    title: "Scan Barcode Cepat",
+                    subtitle: "Kamera real-time + mode tambah otomatis (+1) atau ketik manual."
+                  })}
+                  ${renderAuthFeatureRow({
+                    iconHtml: AUTH_ICONS.cloud,
+                    tone: "success",
+                    title: "Siap Offline &amp; Sinkron Cloud",
+                    subtitle: "Tetap input tanpa sinyal, otomatis sinkron saat terhubung kembali."
+                  })}
+                  ${renderAuthFeatureRow({
+                    iconHtml: AUTH_ICONS.table,
+                    tone: "warning",
+                    title: "Ekspor Laporan Excel (.xlsx)",
+                    subtitle: "Ringkasan &amp; detail selisih otomatis lengkap dengan rumus Excel."
+                  })}
+                </div>
+              `
+          }
         </div>
-        ${
-          needsConfig
-            ? `
-              <h1>Hubungkan ke Proyek Firebase</h1>
-              <p>Untuk menjalankan Web Admin di luar Firebase Hosting, masukkan <strong>apiKey</strong> dan <strong>appId</strong> Web App dari proyek Firebase yang sama dengan aplikasi Android.</p>
-              <div class="auth-meta">
-                <div>Proyek: <strong class="mono">${esc(configMeta.projectId)}</strong></div>
-                <div>Database: <strong class="mono">${esc(configMeta.databaseId)}</strong></div>
-              </div>
-              ${errorMsg ? `<div class="error-box">${esc(errorMsg)}</div>` : ""}
-              <button class="btn btn-primary" data-action="open-config">Atur Konfigurasi Firebase Web</button>
-              <p class="helper-text">Atau deploy folder <code>web-admin/</code> dengan <code>firebase deploy --only hosting</code> agar konfigurasi terisi otomatis tanpa input manual.</p>
-            `
-            : `
-              <h1>Masuk sebagai Admin</h1>
-              <p>Terhubung real-time ke database yang sama dengan aplikasi Android. Setiap input scan atau perubahan dari HP PIC akan langsung tampil di dashboard ini.</p>
-              <div class="auth-meta">
-                <div>Proyek: <strong class="mono">${esc(configMeta.projectId)}</strong></div>
-                <div>Database: <strong class="mono">${esc(configMeta.databaseId)}</strong></div>
-                <div>Akses: <strong>Khusus Akun Admin Terdaftar</strong></div>
-              </div>
-              ${errorMsg ? `<div class="error-box">${esc(errorMsg)}</div>` : ""}
-              <button class="btn btn-google" data-action="sign-in" ${loadingConfig ? "disabled" : ""}>
-                Masuk dengan Google
-              </button>
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-                <span class="helper-text">Versi v${esc(APP_VERSION)} • ${configMeta.source === "firebase-config.js" ? "Konfigurasi Produksi Aktif" : `Sumber config: ${esc(configMeta.source || "otomatis")}`}</span>
-                ${
-                  configMeta.source === "firebase-config.js"
-                    ? `<span class="badge badge-success">Terkoneksi Aman</span>`
-                    : `<button class="btn btn-sm" data-action="open-config">Ubah Config</button>`
-                }
-              </div>
-            `
-        }
+
+        <div class="auth-bottom">
+          ${errorMsg ? `<div class="auth-error-banner" role="alert">${esc(errorMsg)}</div>` : ""}
+
+          ${
+            needsConfig
+              ? `
+                <button class="btn auth-cta-btn" data-action="open-config">
+                  ${AUTH_ICONS.settings}
+                  <span>Atur Konfigurasi Firebase Web</span>
+                </button>
+                <p class="auth-footnote">
+                  Atau deploy folder <code>web-admin/</code> dengan <code>firebase deploy --only hosting</code> agar konfigurasi terisi otomatis.
+                </p>
+              `
+              : `
+                <button class="btn auth-cta-btn" data-action="sign-in" ${loadingConfig ? "disabled" : ""}>
+                  ${
+                    loadingConfig
+                      ? `<span class="auth-btn-spinner" aria-hidden="true"></span><span>Memverifikasi akses…</span>`
+                      : `${AUTH_ICONS.account}<span>Masuk dengan Google</span>`
+                  }
+                </button>
+                <p class="auth-footnote">
+                  Hanya akun Admin Utama atau akun Admin/PIC yang telah didaftarkan Admin yang dapat masuk.
+                </p>
+                <div class="auth-web-meta">
+                  <span>Web Admin v${esc(APP_VERSION)} • <span class="mono">${esc(configMeta.projectId)}</span></span>
+                  ${
+                    isProdConfig
+                      ? `<span class="auth-status-chip">Terkoneksi Aman</span>`
+                      : `<button class="btn btn-sm" data-action="open-config">Ubah Config</button>`
+                  }
+                </div>
+              `
+          }
+        </div>
       </div>
     </div>
   `;
@@ -116,15 +190,38 @@ export function renderAuthScreen({ configMeta, errorMsg, loadingConfig, needsCon
 export function renderDeniedScreen(user, reason) {
   return `
     <div class="auth-screen">
-      <div class="auth-card">
-        <div class="brand-mark">
-          <div class="brand-icon">SO</div>
-          <div>StokOpname Web Admin</div>
+      <div class="auth-shell auth-shell--compact">
+        <div class="auth-top">
+          <div class="auth-pill">
+            <span class="auth-pill-dot" aria-hidden="true"></span>
+            <span>STOK OPNAME GUDANG</span>
+          </div>
+
+          <div class="auth-hero-card auth-hero-card--compact">
+            <img
+              src="./auth-hero.jpg"
+              alt="Ilustrasi gudang modern StokOpname"
+              class="auth-hero-img"
+              decoding="async"
+            />
+          </div>
+
+          <div class="auth-heading">
+            <h1>Akses Ditolak</h1>
+            <p class="auth-subtitle">Login sebagai: <strong>${esc(user?.email || "-")}</strong></p>
+          </div>
         </div>
-        <h1>Akses Ditolak</h1>
-        <div class="error-box">${esc(reason)}</div>
-        <p class="helper-text">Login sebagai: <strong>${esc(user?.email || "-")}</strong></p>
-        <button class="btn" data-action="sign-out">Ganti Akun Google</button>
+
+        <div class="auth-bottom">
+          <div class="auth-error-banner" role="alert">${esc(reason)}</div>
+          <button class="btn auth-cta-btn" data-action="sign-out">
+            ${AUTH_ICONS.account}
+            <span>Ganti Akun Google</span>
+          </button>
+          <p class="auth-footnote">
+            Hubungi Admin Utama agar email Anda didaftarkan sebagai Admin pada workspace ini.
+          </p>
+        </div>
       </div>
     </div>
   `;
