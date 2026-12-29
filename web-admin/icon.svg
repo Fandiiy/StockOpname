@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192" role="img" aria-label="StokOpname">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0ea5e9" />
+      <stop offset="100%" stop-color="#0f766e" />
+    </linearGradient>
+  </defs>
+  <rect width="192" height="192" rx="40" fill="url(#bg)" />
+  <rect x="38" y="42" width="116" height="108" rx="18" fill="#ffffff" fill-opacity="0.16" stroke="#ffffff" stroke-width="6" />
+  <path d="M62 78h68M62 100h42M62 122h28" stroke="#ffffff" stroke-width="9" stroke-linecap="round" />
+  <circle cx="132" cy="118" r="22" fill="#ffffff" />
+  <path d="M122 118l7 7 14-14" fill="none" stroke="#0f766e" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" />
+</svg>

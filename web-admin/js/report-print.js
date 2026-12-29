@@ -14,7 +14,7 @@ import {
   normalizeCustomerForItem,
   roundQty,
   summarizeByItem
-} from "./utils.js";
+} from "./utils.js?v=2.2.0";
 
 export function openBeritaAcaraPrintWindow(session, entries, workspaceTitle = "Gudang Utama") {
   const win = window.open("", "_blank", "width=980,height=760");

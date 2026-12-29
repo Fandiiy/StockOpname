@@ -2,7 +2,7 @@
  * Pure HTML view renderers for StokOpname Web Admin.
  * All dynamic strings are strictly escaped with `esc()`.
  */
-import { isDefaultAdminEmail } from "./firebase-service.js";
+import { isDefaultAdminEmail } from "./firebase-service.js?v=2.2.0";
 import {
   APP_VERSION,
   EPSILON,
@@ -18,9 +18,31 @@ import {
   normalizeCustomerForItem,
   summarizeByItem,
   toMillis
-} from "./utils.js";
+} from "./utils.js?v=2.2.0";
 
 const PAGE_SIZE = 100;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function matchesCustomerFilter(filterVal, gudang, location, customer) {
+  if (!filterVal) return true;
+  const norm = normalizeCustomerForItem(gudang, location, customer);
+  if (filterVal === "__EMPTY__") return !norm;
+  return norm.toLowerCase() === filterVal.toLowerCase();
+}
+
+function renderLoadMoreBar(shown, total, moreAction, allAction, label = "baris") {
+  if (total <= shown) return "";
+  const remain = total - shown;
+  return `
+    <div class="pager">
+      <span>Menampilkan <strong>${shown}</strong> dari <strong>${total}</strong> ${esc(label)}</span>
+      <div class="toolbar">
+        <button class="btn btn-sm" data-action="${esc(moreAction)}">Muat +${Math.min(100, remain)} lagi</button>
+        <button class="btn btn-sm" data-action="${esc(allAction)}">Tampilkan Semua (${total})</button>
+      </div>
+    </div>
+  `;
+}
 
 function varianceBadge(variance, unlisted = false) {
   if (unlisted) return `<span class="badge badge-warning">TEMUAN</span>`;
@@ -398,6 +420,19 @@ export function renderDashboardView(state) {
                   .join("")
           }
         </div>
+        ${
+          state.sessionFetchLimit > 0 && state.sessions.length >= state.sessionFetchLimit
+            ? `
+              <div class="pager" style="border-top:1px solid var(--border);padding:10px 12px;">
+                <span class="helper-text">Menampilkan ${state.sessions.length} sesi terbaru</span>
+                <div class="toolbar">
+                  <button class="btn btn-sm" data-action="load-more-sessions">Muat +50</button>
+                  <button class="btn btn-sm" data-action="load-all-sessions">Semua</button>
+                </div>
+              </div>
+            `
+            : ""
+        }
       </div>
 
       <div>
@@ -432,11 +467,18 @@ function renderSessionDetailCard(state, session, summaries, matchedCount, varian
       .map((m) => m.location)
   ]);
 
+  const availableCustomers = uniqueSorted([
+    ...state.activeEntries.map((e) => normalizeCustomerForItem(e.gudang, e.location, e.customer)),
+    ...state.masterItems.map((m) => normalizeCustomerForItem(m.gudang, m.location, m.customer))
+  ]);
+  const hasCustomerFilter = availableCustomers.length > 0 || Boolean(state.entryCustomer);
+
   const countedMasterIds = new Set(state.activeEntries.map((e) => e.masterItemId).filter(Boolean));
   const uncountedMaster = state.masterItems.filter((m) => {
     if (countedMasterIds.has(m.id)) return false;
     if (state.entryGudang && String(m.gudang || "").trim().toLowerCase() !== state.entryGudang.toLowerCase()) return false;
     if (state.entryLocation && String(m.location || "").trim().toLowerCase() !== state.entryLocation.toLowerCase()) return false;
+    if (!matchesCustomerFilter(state.entryCustomer, m.gudang, m.location, m.customer)) return false;
     return matchesWildcardQuery(state.entrySearch, m.itemCode, m.description, m.gudang, m.location, m.customer);
   });
 
@@ -446,6 +488,7 @@ function renderSessionDetailCard(state, session, summaries, matchedCount, varian
   const filteredEntries = state.activeEntries.filter((e) => {
     if (state.entryGudang && String(e.gudang || "").trim().toLowerCase() !== state.entryGudang.toLowerCase()) return false;
     if (state.entryLocation && String(e.location || "").trim().toLowerCase() !== state.entryLocation.toLowerCase()) return false;
+    if (!matchesCustomerFilter(state.entryCustomer, e.gudang, e.location, e.customer)) return false;
     if (!matchesWildcardQuery(state.entrySearch, e.itemCode, e.description, e.gudang, e.location, e.customer, e.note)) return false;
     const sum = summaryByKey.get((e.masterItemId || "").trim() || e.id);
     const netVar = sum ? sum.netVariance : e.variance;
@@ -458,6 +501,7 @@ function renderSessionDetailCard(state, session, summaries, matchedCount, varian
   const filteredSummaries = summaries.filter((s) => {
     if (state.entryGudang && String(s.gudang || "").trim().toLowerCase() !== state.entryGudang.toLowerCase()) return false;
     if (state.entryLocation && String(s.location || "").trim().toLowerCase() !== state.entryLocation.toLowerCase()) return false;
+    if (!matchesCustomerFilter(state.entryCustomer, s.gudang, s.location, s.customer)) return false;
     if (!matchesWildcardQuery(state.entrySearch, s.itemCode, s.description, s.gudang, s.location, s.customer)) return false;
     if (state.entryStatusFilter === "TEMUAN") return s.unlisted;
     if (state.entryStatusFilter === "SESUAI") return !s.unlisted && isZeroQty(s.netVariance);
@@ -567,7 +611,7 @@ function renderSessionDetailCard(state, session, summaries, matchedCount, varian
         </div>
 
         <div class="toolbar">
-          <input class="input input-search" type="search" placeholder="Cari kode (pakai *), deskripsi, lokasi…" value="${esc(state.entrySearch)}" data-bind="entrySearch" />
+          <input class="input input-search" type="search" placeholder="Cari kode (pakai *), deskripsi, lokasi, customer…" value="${esc(state.entrySearch)}" data-bind="entrySearch" />
           <select class="select" data-bind="entryGudang">
             <option value="">Semua Gudang</option>
             ${availableGudang.map((g) => `<option value="${esc(g)}" ${state.entryGudang === g ? "selected" : ""}>${esc(g)}</option>`).join("")}
@@ -576,6 +620,17 @@ function renderSessionDetailCard(state, session, summaries, matchedCount, varian
             <option value="">Semua Location</option>
             ${availableLocations.map((l) => `<option value="${esc(l)}" ${state.entryLocation === l ? "selected" : ""}>${esc(l)}</option>`).join("")}
           </select>
+          ${
+            hasCustomerFilter
+              ? `
+                <select class="select" data-bind="entryCustomer" aria-label="Filter Customer">
+                  <option value="">Semua Customer</option>
+                  ${availableCustomers.map((c) => `<option value="${esc(c)}" ${state.entryCustomer === c ? "selected" : ""}>${esc(c)}</option>`).join("")}
+                  <option value="__EMPTY__" ${state.entryCustomer === "__EMPTY__" ? "selected" : ""}>Tanpa Customer</option>
+                </select>
+              `
+              : ""
+          }
           ${
             state.entryViewMode !== "uncounted"
               ? `
@@ -589,7 +644,7 @@ function renderSessionDetailCard(state, session, summaries, matchedCount, varian
               : ""
           }
           ${
-            state.entrySearch || state.entryGudang || state.entryLocation || state.entryStatusFilter !== "ALL"
+            state.entrySearch || state.entryGudang || state.entryLocation || state.entryCustomer || state.entryStatusFilter !== "ALL"
               ? `<button class="btn btn-sm" data-action="reset-entry-filters">Reset</button>`
               : ""
           }
@@ -601,20 +656,21 @@ function renderSessionDetailCard(state, session, summaries, matchedCount, varian
           state.entriesLoading
             ? `<div class="empty-state"><div class="spinner"></div><span>Menghubungkan stream data real-time…</span></div>`
             : state.entryViewMode === "uncounted"
-            ? renderUncountedTable(uncountedMaster, canEdit)
+            ? renderUncountedTable(uncountedMaster, canEdit, state.entryUncountedLimit || 100)
             : state.entryViewMode === "summary"
-            ? renderSummaryTable(filteredSummaries)
-            : renderEntriesTable(filteredEntries, lineIdx, state.flashEntryIds, canEdit)
+            ? renderSummaryTable(filteredSummaries, state.entrySummaryLimit || 100)
+            : renderEntriesTable(filteredEntries, lineIdx, state.flashEntryIds, canEdit, state.entryLinesLimit || 100)
         }
       </div>
     </div>
   `;
 }
 
-function renderEntriesTable(entries, lineIdx, flashIds, canEdit = false) {
+function renderEntriesTable(entries, lineIdx, flashIds, canEdit = false, rowLimit = 100) {
   if (entries.length === 0) {
     return `<div class="empty-state"><strong>Belum ada baris input</strong><span>${canEdit ? "Klik Scan / Input Kode, Pilih Master, atau Barang Temuan untuk mulai menghitung." : "Data akan muncul otomatis begitu PIC menginput/scan barang di Android."}</span></div>`;
   }
+  const visible = entries.slice(0, rowLimit);
   return `
     <table>
       <thead>
@@ -632,8 +688,7 @@ function renderEntriesTable(entries, lineIdx, flashIds, canEdit = false) {
         </tr>
       </thead>
       <tbody>
-        ${entries
-          .slice(0, 300)
+        ${visible
           .map((e) => {
             const lno = lineIdx.get(e.id);
             const isFlash = flashIds.has(e.id);
@@ -690,14 +745,15 @@ function renderEntriesTable(entries, lineIdx, flashIds, canEdit = false) {
           .join("")}
       </tbody>
     </table>
-    ${entries.length > 300 ? `<div class="pager">Menampilkan 300 dari ${entries.length} baris. Gunakan filter atau ekspor Excel untuk seluruh data.</div>` : ""}
+    ${renderLoadMoreBar(visible.length, entries.length, "entry-lines-more", "entry-lines-all", "baris")}
   `;
 }
 
-function renderSummaryTable(summaries) {
+function renderSummaryTable(summaries, rowLimit = 100) {
   if (summaries.length === 0) {
     return `<div class="empty-state"><strong>Belum ada rekap item</strong><span>Tidak ada data yang cocok dengan filter saat ini.</span></div>`;
   }
+  const visible = summaries.slice(0, rowLimit);
   return `
     <table>
       <thead>
@@ -714,7 +770,7 @@ function renderSummaryTable(summaries) {
         </tr>
       </thead>
       <tbody>
-        ${summaries
+        ${visible
           .map(
             (s) => {
               const customer = normalizeCustomerForItem(s.gudang, s.location, s.customer);
@@ -739,13 +795,15 @@ function renderSummaryTable(summaries) {
           .join("")}
       </tbody>
     </table>
+    ${renderLoadMoreBar(visible.length, summaries.length, "entry-summary-more", "entry-summary-all", "item unik")}
   `;
 }
 
-function renderUncountedTable(items, canEdit = false) {
+function renderUncountedTable(items, canEdit = false, rowLimit = 100) {
   if (items.length === 0) {
     return `<div class="empty-state"><strong>Semua item cocok telah dihitung</strong><span>Tidak ada barang belum dihitung pada filter ini.</span></div>`;
   }
+  const visible = items.slice(0, rowLimit);
   return `
     <table>
       <thead>
@@ -760,8 +818,7 @@ function renderUncountedTable(items, canEdit = false) {
         </tr>
       </thead>
       <tbody>
-        ${items
-          .slice(0, 200)
+        ${visible
           .map(
             (m) => {
               const customer = normalizeCustomerForItem(m.gudang, m.location, m.customer);
@@ -785,7 +842,7 @@ function renderUncountedTable(items, canEdit = false) {
           .join("")}
       </tbody>
     </table>
-    ${items.length > 200 ? `<div class="pager">Menampilkan 200 dari ${items.length} item belum dihitung. Gunakan filter untuk mempersempit.</div>` : ""}
+    ${renderLoadMoreBar(visible.length, items.length, "entry-uncounted-more", "entry-uncounted-all", "item belum dihitung")}
   `;
 }
 
@@ -793,6 +850,7 @@ export function getSortedFilteredMasterItems(state) {
   const filtered = state.masterItems.filter((m) => {
     if (state.masterGudang && String(m.gudang || "").trim().toLowerCase() !== state.masterGudang.toLowerCase()) return false;
     if (state.masterLocation && String(m.location || "").trim().toLowerCase() !== state.masterLocation.toLowerCase()) return false;
+    if (!matchesCustomerFilter(state.masterCustomer, m.gudang, m.location, m.customer)) return false;
     return matchesWildcardQuery(state.masterSearch, m.itemCode, m.description, m.gudang, m.location, m.customer, m.um);
   });
   const sort = state.masterSort || "code_asc";
@@ -814,6 +872,10 @@ export function renderMasterView(state) {
       .filter((m) => !state.masterGudang || String(m.gudang || "").trim().toLowerCase() === state.masterGudang.toLowerCase())
       .map((m) => m.location)
   );
+  const availableCustomers = uniqueSorted(
+    state.masterItems.map((m) => normalizeCustomerForItem(m.gudang, m.location, m.customer))
+  );
+  const hasCustomerFilter = availableCustomers.length > 0 || Boolean(state.masterCustomer);
 
   const filtered = getSortedFilteredMasterItems(state);
 
@@ -855,7 +917,7 @@ export function renderMasterView(state) {
 
       <div class="card-body" style="border-bottom:1px solid var(--border);display:flex;flex-direction:column;gap:10px;">
         <div class="toolbar">
-          <input class="input input-search" type="search" placeholder="Cari Item Code (pakai *), deskripsi, lokasi…" value="${esc(state.masterSearch)}" data-bind="masterSearch" />
+          <input class="input input-search" type="search" placeholder="Cari Item Code (pakai *), deskripsi, lokasi, customer…" value="${esc(state.masterSearch)}" data-bind="masterSearch" />
           <select class="select" data-bind="masterGudang">
             <option value="">Semua Gudang</option>
             ${availableGudang.map((g) => `<option value="${esc(g)}" ${state.masterGudang === g ? "selected" : ""}>${esc(g)}</option>`).join("")}
@@ -864,6 +926,17 @@ export function renderMasterView(state) {
             <option value="">Semua Location</option>
             ${availableLocations.map((l) => `<option value="${esc(l)}" ${state.masterLocation === l ? "selected" : ""}>${esc(l)}</option>`).join("")}
           </select>
+          ${
+            hasCustomerFilter
+              ? `
+                <select class="select" data-bind="masterCustomer" aria-label="Filter Customer Master">
+                  <option value="">Semua Customer</option>
+                  ${availableCustomers.map((c) => `<option value="${esc(c)}" ${state.masterCustomer === c ? "selected" : ""}>${esc(c)}</option>`).join("")}
+                  <option value="__EMPTY__" ${state.masterCustomer === "__EMPTY__" ? "selected" : ""}>Tanpa Customer</option>
+                </select>
+              `
+              : ""
+          }
           <select class="select" data-bind="masterSort" aria-label="Urutkan master barang">
             <option value="code_asc" ${!state.masterSort || state.masterSort === "code_asc" ? "selected" : ""}>Urut: Item Code A–Z</option>
             <option value="code_desc" ${state.masterSort === "code_desc" ? "selected" : ""}>Urut: Item Code Z–A</option>
@@ -874,7 +947,7 @@ export function renderMasterView(state) {
             <option value="qty_asc" ${state.masterSort === "qty_asc" ? "selected" : ""}>Urut: Qty Terkecil</option>
           </select>
           ${
-            state.masterSearch || state.masterGudang || state.masterLocation || (state.masterSort && state.masterSort !== "code_asc")
+            state.masterSearch || state.masterGudang || state.masterLocation || state.masterCustomer || (state.masterSort && state.masterSort !== "code_asc")
               ? `<button class="btn btn-sm" data-action="reset-master-filters">Reset</button>`
               : ""
           }
@@ -1293,6 +1366,21 @@ export function renderAuditArchiveView(state) {
             </div>
           `
           : `
+            ${(() => {
+              const nowMs = Date.now();
+              const expiredCount = state.archivedSessions.filter((a) => {
+                const expMs = toMillis(a.expiresAt);
+                return expMs > 0 && expMs <= nowMs;
+              }).length;
+              return expiredCount > 0
+                ? `
+                  <div class="card-body" style="border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                    <span class="helper-text">Ditemukan <strong>${expiredCount}</strong> arsip yang sudah melewati masa simpan 30 hari.</span>
+                    <button class="btn btn-sm btn-danger-outline" data-action="cleanup-expired-archives">Bersihkan Kedaluwarsa (${expiredCount})</button>
+                  </div>
+                `
+                : "";
+            })()}
             <div class="table-wrap">
               ${
                 state.archivedSessions.length === 0
@@ -1314,7 +1402,18 @@ export function renderAuditArchiveView(state) {
                       <tbody>
                         ${state.archivedSessions
                           .map(
-                            (a) => `
+                            (a) => {
+                              const expMs = toMillis(a.expiresAt);
+                              const diffDays = expMs > 0 ? Math.ceil((expMs - Date.now()) / DAY_MS) : null;
+                              const expBadge =
+                                diffDays === null
+                                  ? ""
+                                  : diffDays <= 0
+                                  ? `<span class="badge badge-danger" style="margin-top:3px;">Kedaluwarsa</span>`
+                                  : diffDays <= 5
+                                  ? `<span class="badge badge-warning" style="margin-top:3px;">Sisa ${diffDays} hari</span>`
+                                  : `<span class="badge badge-neutral" style="margin-top:3px;">Sisa ${diffDays} hari</span>`;
+                              return `
                             <tr>
                               <td>
                                 <div style="font-weight:700;">${esc(a.title)}</div>
@@ -1331,13 +1430,17 @@ export function renderAuditArchiveView(state) {
                                 <div>${esc(a.archivedByEmail || "-")}</div>
                                 <div class="helper-text">${esc(formatDateTime(a.archivedAt))}</div>
                               </td>
-                              <td class="helper-text">s/d ${esc(formatDateTime(a.expiresAt))}</td>
+                              <td>
+                                <div class="helper-text">s/d ${esc(formatDateTime(a.expiresAt))}</div>
+                                ${expBadge}
+                              </td>
                               <td style="text-align:center;white-space:nowrap;">
                                 <button class="btn btn-sm btn-primary" data-action="restore-archived-session" data-id="${esc(a.id)}">Pulihkan</button>
                                 <button class="btn btn-sm btn-danger-outline" data-action="delete-archived-session" data-id="${esc(a.id)}">Hapus Permanen</button>
                               </td>
                             </tr>
-                          `
+                          `;
+                            }
                           )
                           .join("")}
                       </tbody>

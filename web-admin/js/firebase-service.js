@@ -12,6 +12,9 @@ import {
 } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-auth.js";
 import {
   getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
   collection,
   doc,
   getDoc,
@@ -37,8 +40,9 @@ import {
   masterItemKey,
   normalizeCustomerForItem,
   todayIsoDate,
+  toMillis,
   unlistedMasterItemId
-} from "./utils.js";
+} from "./utils.js?v=2.2.0";
 
 const CONFIG_STORAGE_KEY = "stokopname_firebase_web_config";
 const MAX_BATCH_OPS = 400;
@@ -113,7 +117,37 @@ export async function initFirebase(config) {
         appId: config.appId
       });
   auth = getAuth(app);
-  db = getFirestore(app, activeDatabaseId);
+
+  // Optional App Check (activates automatically once a reCAPTCHA v3 site key is configured)
+  const siteKey = String(config.recaptchaSiteKey || "").trim();
+  if (siteKey) {
+    try {
+      const { initializeAppCheck, ReCaptchaV3Provider } = await import(
+        "https://www.gstatic.com/firebasejs/11.6.0/firebase-app-check.js"
+      );
+      initializeAppCheck(app, {
+        provider: new ReCaptchaV3Provider(siteKey),
+        isTokenAutoRefreshEnabled: true
+      });
+    } catch (err) {
+      console.warn("Firebase App Check dilewati:", err?.message || err);
+    }
+  }
+
+  try {
+    db = initializeFirestore(
+      app,
+      {
+        localCache: persistentLocalCache({
+          tabManager: persistentMultipleTabManager()
+        })
+      },
+      activeDatabaseId
+    );
+  } catch {
+    // Fallback cleanly if IndexedDB is blocked or Firestore was already initialized
+    db = getFirestore(app, activeDatabaseId);
+  }
   return { app, auth, db, databaseId: activeDatabaseId };
 }
 
@@ -234,8 +268,11 @@ export function subscribeMasterItems(workspaceId, onData, onError) {
   );
 }
 
-export function subscribeSessions(workspaceId, onData, onError) {
-  const q = query(collection(db, "users", workspaceId, "opname_sessions"), orderBy("createdAt", "desc"));
+export function subscribeSessions(workspaceId, onData, onError, maxSessions = 0) {
+  const baseCol = collection(db, "users", workspaceId, "opname_sessions");
+  const q = maxSessions > 0
+    ? query(baseCol, orderBy("createdAt", "desc"), limit(maxSessions))
+    : query(baseCol, orderBy("createdAt", "desc"));
   return onSnapshot(
     q,
     (snap) => {
@@ -715,6 +752,20 @@ export async function permanentlyDeleteArchivedSession(workspaceId, archiveId) {
   const refs = entriesSnap.docs.map((d) => d.ref);
   refs.push(doc(db, "users", workspaceId, "archived_sessions", archiveId));
   await commitDeletesInChunks(refs);
+}
+
+export async function cleanupExpiredArchives(workspaceId, archivedSessions) {
+  const nowMs = Date.now();
+  const expired = (archivedSessions || []).filter((a) => {
+    const expMs = toMillis(a.expiresAt);
+    return expMs > 0 && expMs <= nowMs;
+  });
+  const deletedTitles = [];
+  for (const arc of expired) {
+    await permanentlyDeleteArchivedSession(workspaceId, arc.id);
+    deletedTitles.push(arc.title || arc.id);
+  }
+  return { deletedCount: deletedTitles.length, deletedTitles };
 }
 
 // --- Master Data CRUD & Batch Import ---

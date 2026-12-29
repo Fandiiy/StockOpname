@@ -2,7 +2,7 @@
  * Pure-JS ISO/IEC 15417 Code 128 (Set B) barcode encoder & crisp SVG label renderer.
  * Mirrors Android's BarcodeGenerator.kt 1:1 so printed web labels scan identically.
  */
-import { esc } from "./utils.js";
+import { esc } from "./utils.js?v=2.2.0";
 
 const PATTERNS = [
   "212222", "222122", "222221", "121223", "121322", "131222", "122213", "122312",

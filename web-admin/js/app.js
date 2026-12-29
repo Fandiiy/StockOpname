@@ -7,7 +7,7 @@ import {
   buildLabelCardHtml,
   downloadBarcodeSvg,
   openPrintLabelsWindow
-} from "./barcode.js";
+} from "./barcode.js?v=2.2.0";
 import {
   downloadWorkspaceBackupJson,
   exportAllSessionsExcel,
@@ -15,11 +15,12 @@ import {
   exportMasterTemplateExcel,
   exportSessionExcel,
   parseMasterFile
-} from "./excel.js";
+} from "./excel.js?v=2.2.0";
 import {
   addMasterEntry,
   addUnlistedEntry,
   archiveSessionWithEntries,
+  cleanupExpiredArchives,
   clearWebConfig,
   createOpnameSession,
   deleteAllMasterItems,
@@ -54,8 +55,17 @@ import {
   updateOpnameEntry,
   updateOpnameSession,
   updateWorkspaceTitle
-} from "./firebase-service.js";
-import { openBeritaAcaraPrintWindow } from "./report-print.js";
+} from "./firebase-service.js?v=2.2.0";
+import {
+  closeModal,
+  getModalRoot,
+  openConfirmModal,
+  openModal,
+  openTypedConfirmModal,
+  setModalCloseHook,
+  toast
+} from "./modals.js?v=2.2.0";
+import { openBeritaAcaraPrintWindow } from "./report-print.js?v=2.2.0";
 import {
   getSortedFilteredMasterItems,
   renderAppShell,
@@ -66,9 +76,10 @@ import {
   renderMasterView,
   renderMembersView,
   renderReportsSyncView
-} from "./ui-views.js";
+} from "./ui-views.js?v=2.2.0";
 import {
   clampQty,
+  debounce,
   esc,
   formatQty,
   isDpilMfg,
@@ -76,13 +87,13 @@ import {
   matchesWildcardQuery,
   normalizeCustomerForItem,
   parseInputQty,
+  runWithConcurrency,
   summarizeByItem,
   todayIsoDate
-} from "./utils.js";
+} from "./utils.js?v=2.2.0";
 
 const appRoot = document.getElementById("app");
-const modalRoot = document.getElementById("modal-root");
-const toastRoot = document.getElementById("toast-root");
+const modalRoot = getModalRoot();
 
 const state = {
   booting: true,
@@ -122,15 +133,21 @@ const state = {
   sessionDateTo: "",
   sessionSort: "created_desc",
   sessionStatusFilter: "ALL",
+  sessionFetchLimit: 50,
   entryViewMode: "lines",
   entrySearch: "",
   entryGudang: "",
   entryLocation: "",
+  entryCustomer: "",
   entryStatusFilter: "ALL",
+  entryLinesLimit: 100,
+  entrySummaryLimit: 100,
+  entryUncountedLimit: 100,
 
   masterSearch: "",
   masterGudang: "",
   masterLocation: "",
+  masterCustomer: "",
   masterSort: "code_asc",
   masterPage: 1,
   selectedMasterIds: new Set(),
@@ -141,10 +158,14 @@ const state = {
 };
 
 let unsubs = [];
+let sessionsUnsub = null;
 let entriesUnsub = null;
 let initialEntriesLoaded = false;
+let autoCleanupDone = false;
 let activeCameraStream = null;
 let activeScanLoop = false;
+
+const scheduleSearchRender = debounce(() => render(), 180);
 
 function stopCameraScanner() {
   activeScanLoop = false;
@@ -156,105 +177,64 @@ function stopCameraScanner() {
   }
 }
 
+setModalCloseHook(stopCameraScanner);
+
 function cleanupSubscriptions() {
   unsubs.forEach((fn) => {
     try { fn(); } catch { /* noop */ }
   });
   unsubs = [];
+  if (sessionsUnsub) {
+    try { sessionsUnsub(); } catch { /* noop */ }
+    sessionsUnsub = null;
+  }
   if (entriesUnsub) {
     try { entriesUnsub(); } catch { /* noop */ }
     entriesUnsub = null;
   }
 }
 
-function toast(message, type = "info") {
-  const el = document.createElement("div");
-  el.className = `toast ${type}`;
-  el.textContent = message;
-  toastRoot.appendChild(el);
-  setTimeout(() => {
-    el.remove();
-  }, 4000);
-}
-
-function closeModal() {
-  stopCameraScanner();
-  modalRoot.innerHTML = "";
-}
-
-function openModal({ title, bodyHtml, footerHtml, large = false }) {
-  modalRoot.innerHTML = `
-    <div class="modal-backdrop" data-modal-backdrop>
-      <div class="modal ${large ? "modal-lg" : ""}" role="dialog" aria-modal="true">
-        <div class="modal-header">
-          <h3>${esc(title)}</h3>
-          <button class="btn btn-sm" data-modal-close>Tutup</button>
-        </div>
-        <div class="modal-body">${bodyHtml}</div>
-        ${footerHtml ? `<div class="modal-footer">${footerHtml}</div>` : ""}
-      </div>
-    </div>
-  `;
-}
-
-function openConfirmModal({ title, message, confirmLabel = "Lanjutkan", danger = false, onConfirm }) {
-  openModal({
-    title,
-    bodyHtml: `<p style="margin:0;color:var(--text-muted);">${esc(message)}</p>`,
-    footerHtml: `
-      <button class="btn" data-modal-close>Batal</button>
-      <button class="btn ${danger ? "btn-danger" : "btn-primary"}" id="modal-confirm-btn">${esc(confirmLabel)}</button>
-    `
-  });
-  document.getElementById("modal-confirm-btn")?.addEventListener("click", async () => {
-    const btn = document.getElementById("modal-confirm-btn");
-    if (btn) btn.disabled = true;
-    try {
-      await onConfirm();
-      closeModal();
-    } catch (err) {
-      toast(err.message || "Gagal memproses tindakan.", "error");
-      if (btn) btn.disabled = false;
-    }
-  });
-}
-
 function logAudit(payload) {
   return recordAuditLog(state.workspaceId, state.user, state.isDefaultAdmin, payload);
 }
 
-function openTypedConfirmModal({ title, message, phrase = "HAPUS", confirmLabel = "Konfirmasi Hapus", onConfirm }) {
-  openModal({
-    title,
-    bodyHtml: `
-      <div class="error-box" style="margin-bottom:4px;">${esc(message)}</div>
-      <div class="field">
-        <label>Ketik <strong class="mono">${esc(phrase)}</strong> untuk mengonfirmasi tindakan permanen ini:</label>
-        <input class="input mono confirm-phrase-input" id="typed-confirm-input" autocomplete="off" placeholder="${esc(phrase)}" />
-      </div>
-    `,
-    footerHtml: `
-      <button class="btn" data-modal-close>Batal</button>
-      <button class="btn btn-danger" id="typed-confirm-btn" disabled>${esc(confirmLabel)}</button>
-    `
-  });
-  const input = document.getElementById("typed-confirm-input");
-  const btn = document.getElementById("typed-confirm-btn");
-  input?.focus();
-  input?.addEventListener("input", () => {
-    if (btn) btn.disabled = input.value.trim().toUpperCase() !== phrase.toUpperCase();
-  });
-  btn?.addEventListener("click", async () => {
-    if (!input || input.value.trim().toUpperCase() !== phrase.toUpperCase()) return;
-    btn.disabled = true;
-    try {
-      await onConfirm();
-      closeModal();
-    } catch (err) {
-      toast(err.message || "Gagal memproses tindakan.", "error");
-      btn.disabled = false;
-    }
-  });
+function getCustomerSuggestions() {
+  return uniqueSortedValues([
+    ...state.masterItems.map((m) => normalizeCustomerForItem(m.gudang, m.location, m.customer)),
+    ...state.activeEntries.map((e) => normalizeCustomerForItem(e.gudang, e.location, e.customer))
+  ]);
+}
+
+function buildCustomerDatalistHtml(id = "customer-list") {
+  const options = getCustomerSuggestions();
+  if (options.length === 0) return "";
+  return `<datalist id="${esc(id)}">${options.map((c) => `<option value="${esc(c)}"></option>`).join("")}</datalist>`;
+}
+
+function attachSessionStream() {
+  if (sessionsUnsub) {
+    try { sessionsUnsub(); } catch { /* noop */ }
+    sessionsUnsub = null;
+  }
+  if (!state.workspaceId) return;
+  sessionsUnsub = subscribeSessions(
+    state.workspaceId,
+    (items, fromCache) => {
+      state.sessions = items;
+      state.isFromCache = fromCache;
+      state.lastSyncAt = new Date();
+
+      // Keep selected session valid; auto-select newest DRAFT or first session
+      if (!state.selectedSessionId || !items.some((s) => s.id === state.selectedSessionId)) {
+        const preferred = items.find((s) => s.status === "DRAFT") || items[0] || null;
+        state.selectedSessionId = preferred ? preferred.id : null;
+        attachEntryListener(state.selectedSessionId);
+      }
+      render();
+    },
+    (err) => toast(`Error Sesi Opname: ${err.message}`, "error"),
+    state.sessionFetchLimit
+  );
 }
 
 function openSessionArchiveOrDeleteModal(session) {
@@ -440,25 +420,7 @@ function startWorkspaceStreams() {
     )
   );
 
-  unsubs.push(
-    subscribeSessions(
-      state.workspaceId,
-      (items, fromCache) => {
-        state.sessions = items;
-        state.isFromCache = fromCache;
-        state.lastSyncAt = new Date();
-
-        // Keep selected session valid; auto-select newest DRAFT or first session
-        if (!state.selectedSessionId || !items.some((s) => s.id === state.selectedSessionId)) {
-          const preferred = items.find((s) => s.status === "DRAFT") || items[0] || null;
-          state.selectedSessionId = preferred ? preferred.id : null;
-          attachEntryListener(state.selectedSessionId);
-        }
-        render();
-      },
-      (err) => toast(`Error Sesi Opname: ${err.message}`, "error")
-    )
-  );
+  attachSessionStream();
 
   unsubs.push(
     subscribeMembers(
@@ -488,6 +450,23 @@ function startWorkspaceStreams() {
       (items) => {
         state.archivedSessions = items;
         render();
+        // Run safe auto-cleanup of expired (>30 day) archives once per session
+        if (!autoCleanupDone && items.length > 0 && state.workspaceId) {
+          autoCleanupDone = true;
+          cleanupExpiredArchives(state.workspaceId, items)
+            .then((res) => {
+              if (res.deletedCount > 0) {
+                logAudit({
+                  action: "ARCHIVE_AUTO_CLEANUP",
+                  category: "ARCHIVE",
+                  target: `${res.deletedCount} arsip kedaluwarsa`,
+                  detail: `Otomatis membersihkan arsip >30 hari: ${res.deletedTitles.slice(0, 5).join(", ")}.`
+                });
+                toast(`${res.deletedCount} arsip kedaluwarsa (>30 hari) otomatis dibersihkan.`, "info");
+              }
+            })
+            .catch((err) => console.warn("Auto-cleanup arsip dilewati:", err?.message || err));
+        }
       },
       (err) => console.warn("Archive subscription error:", err?.message || err)
     )
@@ -533,9 +512,15 @@ function openConfigModal() {
           <input class="input mono" id="cfg-appid" value="${esc(existing.appId || "")}" />
         </div>
       </div>
-      <div class="field">
-        <label>Messaging Sender ID</label>
-        <input class="input mono" id="cfg-sender" value="${esc(existing.messagingSenderId || DEFAULT_FIREBASE_META.messagingSenderId)}" />
+      <div class="field-row">
+        <div class="field">
+          <label>Messaging Sender ID</label>
+          <input class="input mono" id="cfg-sender" value="${esc(existing.messagingSenderId || DEFAULT_FIREBASE_META.messagingSenderId)}" />
+        </div>
+        <div class="field">
+          <label>App Check reCAPTCHA Site Key (Opsional)</label>
+          <input class="input mono" id="cfg-recaptcha" value="${esc(existing.recaptchaSiteKey || DEFAULT_FIREBASE_META.recaptchaSiteKey || "")}" placeholder="6Lc…" />
+        </div>
       </div>
     `,
     footerHtml: `
@@ -553,7 +538,7 @@ function openConfigModal() {
       parsed = JSON.parse(raw);
     } catch {
       parsed = {};
-      for (const key of ["apiKey", "appId", "projectId", "authDomain", "messagingSenderId", "databaseId"]) {
+      for (const key of ["apiKey", "appId", "projectId", "authDomain", "messagingSenderId", "databaseId", "recaptchaSiteKey"]) {
         const re = new RegExp(`["']?${key}["']?\\s*:\\s*["']([^"']+)["']`);
         const m = raw.match(re);
         if (m) parsed[key] = m[1].trim();
@@ -565,6 +550,7 @@ function openConfigModal() {
     if (parsed.authDomain) document.getElementById("cfg-auth").value = parsed.authDomain;
     if (parsed.messagingSenderId) document.getElementById("cfg-sender").value = parsed.messagingSenderId;
     if (parsed.databaseId) document.getElementById("cfg-db").value = parsed.databaseId;
+    if (parsed.recaptchaSiteKey) document.getElementById("cfg-recaptcha").value = parsed.recaptchaSiteKey;
   });
 
   document.getElementById("cfg-reset")?.addEventListener("click", () => {
@@ -586,7 +572,8 @@ function openConfigModal() {
       projectId,
       authDomain: document.getElementById("cfg-auth").value.trim(),
       databaseId: document.getElementById("cfg-db").value.trim(),
-      messagingSenderId: document.getElementById("cfg-sender").value.trim()
+      messagingSenderId: document.getElementById("cfg-sender").value.trim(),
+      recaptchaSiteKey: document.getElementById("cfg-recaptcha").value.trim()
     });
     window.location.reload();
   });
@@ -783,7 +770,8 @@ function openCountInputModal({
           ? `
             <div class="field">
               <label>Nama Customer (Khusus DPIL + MFG)</label>
-              <input class="input" id="ci-customer" maxlength="120" value="${esc(initialCustomer)}" placeholder="Contoh: PT Contoh Customer" />
+              <input class="input" id="ci-customer" list="customer-list" maxlength="120" value="${esc(initialCustomer)}" placeholder="Contoh: PT Contoh Customer" />
+              ${buildCustomerDatalistHtml("customer-list")}
             </div>
           `
           : ""
@@ -887,13 +875,14 @@ function openMasterPickerModal() {
   let pickSearch = "";
   let pickGudang = state.entryGudang || "";
   let pickLoc = state.entryLocation || "";
+  let pickLimit = 80;
 
   openModal({
     title: "Pilih Barang dari Master Data",
     large: true,
     bodyHtml: `
       <div class="toolbar">
-        <input class="input input-search" id="pk-search" type="search" placeholder="Cari Item Code (pakai *), deskripsi, lokasi…" />
+        <input class="input input-search" id="pk-search" type="search" placeholder="Cari Item Code (pakai *), deskripsi, lokasi, customer…" />
         <select class="select" id="pk-gudang">
           <option value="">Semua Gudang</option>
           ${availableGudang.map((g) => `<option value="${esc(g)}" ${pickGudang === g ? "selected" : ""}>${esc(g)}</option>`).join("")}
@@ -937,31 +926,35 @@ function openMasterPickerModal() {
       listEl.innerHTML = `<div class="empty-state" style="padding:24px;"><strong>Tidak ditemukan</strong><span>Coba ubah kata kunci atau catat sebagai Barang Temuan.</span></div>`;
       return;
     }
-    listEl.innerHTML = matches
-      .slice(0, 80)
-      .map((m) => {
-        const sum = summariesByKey.get(m.id);
-        const cust = normalizeCustomerForItem(m.gudang, m.location, m.customer);
-        return `
-          <button type="button" class="picker-item ${sum ? "counted" : ""}" data-pk-id="${esc(m.id)}">
-            <div>
-              <div class="mono" style="font-weight:700;color:var(--primary);">${esc(m.itemCode)}</div>
-              <div style="font-weight:600;font-size:13px;">${esc(m.description)}</div>
-              <div class="helper-text">${esc([m.gudang || "-", m.location || "-"].join(" • "))}</div>
-              ${cust ? `<div class="helper-text" style="color:var(--primary);font-weight:600;">Customer: ${esc(cust)}</div>` : ""}
-            </div>
-            <div style="text-align:right;white-space:nowrap;">
-              <div style="font-size:12px;">Sistem: <strong class="mono">${formatQty(m.qty)} ${esc(m.um || "Pcs")}</strong></div>
-              ${
-                sum
-                  ? `<span class="badge badge-success">${sum.lineCount}x • Total ${formatQty(sum.totalActualQty)}</span>`
-                  : `<span class="badge badge-neutral">Belum dihitung</span>`
-              }
-            </div>
-          </button>
-        `;
-      })
-      .join("");
+    const visible = matches.slice(0, pickLimit);
+    listEl.innerHTML =
+      visible
+        .map((m) => {
+          const sum = summariesByKey.get(m.id);
+          const cust = normalizeCustomerForItem(m.gudang, m.location, m.customer);
+          return `
+            <button type="button" class="picker-item ${sum ? "counted" : ""}" data-pk-id="${esc(m.id)}">
+              <div>
+                <div class="mono" style="font-weight:700;color:var(--primary);">${esc(m.itemCode)}</div>
+                <div style="font-weight:600;font-size:13px;">${esc(m.description)}</div>
+                <div class="helper-text">${esc([m.gudang || "-", m.location || "-"].join(" • "))}</div>
+                ${cust ? `<div class="helper-text" style="color:var(--primary);font-weight:600;">Customer: ${esc(cust)}</div>` : ""}
+              </div>
+              <div style="text-align:right;white-space:nowrap;">
+                <div style="font-size:12px;">Sistem: <strong class="mono">${formatQty(m.qty)} ${esc(m.um || "Pcs")}</strong></div>
+                ${
+                  sum
+                    ? `<span class="badge badge-success">${sum.lineCount}x • Total ${formatQty(sum.totalActualQty)}</span>`
+                    : `<span class="badge badge-neutral">Belum dihitung</span>`
+                }
+              </div>
+            </button>
+          `;
+        })
+        .join("") +
+      (matches.length > visible.length
+        ? `<div class="pager" style="margin-top:8px;"><span>Menampilkan ${visible.length} dari ${matches.length} item</span><button type="button" class="btn btn-sm" id="pk-more-btn">Muat +80 lagi</button></div>`
+        : "");
 
     listEl.querySelectorAll("[data-pk-id]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -969,23 +962,31 @@ function openMasterPickerModal() {
         if (item) openCountInputForMaster(item);
       });
     });
+    document.getElementById("pk-more-btn")?.addEventListener("click", () => {
+      pickLimit += 80;
+      renderList();
+    });
   };
 
   renderLocations();
   renderList();
   searchEl?.focus();
 
+  const debouncedRenderList = debounce(renderList, 140);
   searchEl?.addEventListener("input", (e) => {
     pickSearch = e.target.value;
-    renderList();
+    pickLimit = 80;
+    debouncedRenderList();
   });
   gudangEl?.addEventListener("change", (e) => {
     pickGudang = e.target.value;
+    pickLimit = 80;
     renderLocations();
     renderList();
   });
   locSelect?.addEventListener("change", (e) => {
     pickLoc = e.target.value;
+    pickLimit = 80;
     renderList();
   });
   document.getElementById("pk-unlisted")?.addEventListener("click", () => {
@@ -1034,7 +1035,8 @@ function openUnlistedItemModal(prefillCode = "") {
       </div>
       <div class="field" id="ul-customer-wrap" style="display:${isDpilMfg(prefillGudang, prefillLoc) ? "" : "none"};">
         <label>Nama Customer (Khusus DPIL + MFG)</label>
-        <input class="input" id="ul-customer" maxlength="120" placeholder="Contoh: PT Contoh Customer" />
+        <input class="input" id="ul-customer" list="customer-list" maxlength="120" placeholder="Contoh: PT Contoh Customer" />
+        ${buildCustomerDatalistHtml("customer-list")}
       </div>
       <div class="field-row">
         <div class="field">
@@ -1432,7 +1434,8 @@ function openMasterFormModal(existing = null, prefillCode = "") {
       </div>
       <div class="field" id="m-customer-wrap" style="display:${isDpilMfg(existing?.gudang, existing?.location) ? "" : "none"};">
         <label>Nama Customer (Khusus DPIL + MFG)</label>
-        <input class="input" id="m-customer" maxlength="120" value="${esc(existing?.customer || "")}" placeholder="Contoh: PT Contoh Customer" />
+        <input class="input" id="m-customer" list="customer-list" maxlength="120" value="${esc(existing?.customer || "")}" placeholder="Contoh: PT Contoh Customer" />
+        ${buildCustomerDatalistHtml("customer-list")}
       </div>
       <div class="field">
         <label>Qty Sistem (boleh desimal, titik atau koma)</label>
@@ -1693,8 +1696,12 @@ document.addEventListener("click", async (e) => {
     state.selectedSessionId = target.dataset.selectSession;
     state.entryGudang = "";
     state.entryLocation = "";
+    state.entryCustomer = "";
     state.entrySearch = "";
     state.entryStatusFilter = "ALL";
+    state.entryLinesLimit = 100;
+    state.entrySummaryLimit = 100;
+    state.entryUncountedLimit = 100;
     attachEntryListener(state.selectedSessionId);
     render();
     return;
@@ -1827,17 +1834,79 @@ document.addEventListener("click", async (e) => {
         state.entrySearch = "";
         state.entryGudang = "";
         state.entryLocation = "";
+        state.entryCustomer = "";
         state.entryStatusFilter = "ALL";
+        state.entryLinesLimit = 100;
+        state.entrySummaryLimit = 100;
+        state.entryUncountedLimit = 100;
         render();
         break;
       case "reset-master-filters":
         state.masterSearch = "";
         state.masterGudang = "";
         state.masterLocation = "";
+        state.masterCustomer = "";
         state.masterSort = "code_asc";
         state.masterPage = 1;
         render();
         break;
+      case "entry-lines-more":
+        state.entryLinesLimit += 100;
+        render();
+        break;
+      case "entry-lines-all":
+        state.entryLinesLimit = Number.MAX_SAFE_INTEGER;
+        render();
+        break;
+      case "entry-summary-more":
+        state.entrySummaryLimit += 100;
+        render();
+        break;
+      case "entry-summary-all":
+        state.entrySummaryLimit = Number.MAX_SAFE_INTEGER;
+        render();
+        break;
+      case "entry-uncounted-more":
+        state.entryUncountedLimit += 100;
+        render();
+        break;
+      case "entry-uncounted-all":
+        state.entryUncountedLimit = Number.MAX_SAFE_INTEGER;
+        render();
+        break;
+      case "load-more-sessions":
+        state.sessionFetchLimit = Math.max(50, state.sessionFetchLimit) + 50;
+        attachSessionStream();
+        toast(`Memuat hingga ${state.sessionFetchLimit} sesi terbaru…`);
+        break;
+      case "load-all-sessions":
+        state.sessionFetchLimit = 0;
+        attachSessionStream();
+        toast("Memuat seluruh riwayat sesi…");
+        break;
+      case "cleanup-expired-archives": {
+        openConfirmModal({
+          title: "Bersihkan Arsip Kedaluwarsa?",
+          message: "Seluruh arsip sesi yang telah melewati masa simpan 30 hari akan dihapus permanen.",
+          confirmLabel: "Bersihkan Sekarang",
+          danger: true,
+          onConfirm: async () => {
+            const res = await cleanupExpiredArchives(state.workspaceId, state.archivedSessions);
+            if (res.deletedCount > 0) {
+              await logAudit({
+                action: "ARCHIVE_AUTO_CLEANUP",
+                category: "ARCHIVE",
+                target: `${res.deletedCount} arsip kedaluwarsa`,
+                detail: `Dibersihkan manual: ${res.deletedTitles.slice(0, 5).join(", ")}.`
+              });
+              toast(`${res.deletedCount} arsip kedaluwarsa berhasil dibersihkan.`, "success");
+            } else {
+              toast("Tidak ada arsip kedaluwarsa.", "info");
+            }
+          }
+        });
+        break;
+      }
       case "master-prev":
         state.masterPage = Math.max(1, state.masterPage - 1);
         render();
@@ -1860,6 +1929,12 @@ document.addEventListener("click", async (e) => {
         const s = getActiveSession();
         if (!s) return;
         const fname = exportSessionExcel(s, state.activeEntries);
+        logAudit({
+          action: "EXPORT_EXCEL",
+          category: "BACKUP",
+          target: fname,
+          detail: `Ekspor Excel sesi "${s.title}" (${state.activeEntries.length} baris).`
+        });
         toast(`Excel diunduh: ${fname}`, "success");
         break;
       }
@@ -1872,25 +1947,43 @@ document.addEventListener("click", async (e) => {
             ? state.activeEntries
             : await fetchEntriesForSession(state.workspaceId, s.id);
         const fname = exportSessionExcel(s, entries);
+        logAudit({
+          action: "EXPORT_EXCEL",
+          category: "BACKUP",
+          target: fname,
+          detail: `Ekspor Excel sesi "${s.title}" (${entries.length} baris).`
+        });
         toast(`Excel diunduh: ${fname}`, "success");
         break;
       }
       case "export-all-sessions": {
-        toast("Menyiapkan laporan Excel seluruh sesi…");
+        toast(`Menyiapkan laporan Excel ${state.sessions.length} sesi (paralel)…`);
         const map = new Map();
-        for (const s of state.sessions) {
-          map.set(s.id, await fetchEntriesForSession(state.workspaceId, s.id));
-        }
+        await runWithConcurrency(state.sessions, 4, async (s) => {
+          const rows = s.id === state.selectedSessionId
+            ? state.activeEntries
+            : await fetchEntriesForSession(state.workspaceId, s.id);
+          map.set(s.id, rows);
+        });
         const fname = exportAllSessionsExcel(state.sessions, map);
+        logAudit({
+          action: "EXPORT_EXCEL_ALL",
+          category: "BACKUP",
+          target: fname,
+          detail: `Ekspor gabungan ${state.sessions.length} sesi.`
+        });
         toast(`Excel gabungan diunduh: ${fname}`, "success");
         break;
       }
       case "backup-workspace-json": {
-        toast("Menyiapkan backup lengkap workspace…");
+        toast("Menyiapkan backup lengkap workspace (paralel)…");
         const map = new Map();
-        for (const s of state.sessions) {
-          map.set(s.id, await fetchEntriesForSession(state.workspaceId, s.id));
-        }
+        await runWithConcurrency(state.sessions, 4, async (s) => {
+          const rows = s.id === state.selectedSessionId
+            ? state.activeEntries
+            : await fetchEntriesForSession(state.workspaceId, s.id);
+          map.set(s.id, rows);
+        });
         const fname = downloadWorkspaceBackupJson({
           workspaceTitle: state.workspaceTitle,
           masterItems: state.masterItems,
@@ -1914,6 +2007,12 @@ document.addEventListener("click", async (e) => {
       }
       case "export-master": {
         const fname = exportMasterDataExcel(state.masterItems);
+        logAudit({
+          action: "EXPORT_MASTER",
+          category: "BACKUP",
+          target: fname,
+          detail: `Ekspor Master Data (${state.masterItems.length} item).`
+        });
         toast(`Master Data diunduh: ${fname}`, "success");
         break;
       }
@@ -2169,7 +2268,16 @@ document.addEventListener("input", (e) => {
   if (!bind) return;
   state[bind] = e.target.value;
   if (bind === "masterSearch") state.masterPage = 1;
-  render();
+  if (bind === "entrySearch") {
+    state.entryLinesLimit = 100;
+    state.entrySummaryLimit = 100;
+    state.entryUncountedLimit = 100;
+  }
+  if (bind === "sessionSearch" || bind === "entrySearch" || bind === "masterSearch" || bind === "auditSearch") {
+    scheduleSearchRender();
+  } else {
+    render();
+  }
 });
 
 document.addEventListener("change", (e) => {
@@ -2197,18 +2305,41 @@ document.addEventListener("change", (e) => {
   const bind = e.target.dataset?.bind;
   if (!bind) return;
   state[bind] = e.target.value;
-  if (bind === "entryGudang") state.entryLocation = "";
+  if (bind === "entryGudang") {
+    state.entryLocation = "";
+    state.entryLinesLimit = 100;
+    state.entrySummaryLimit = 100;
+    state.entryUncountedLimit = 100;
+  }
+  if (bind === "entryLocation" || bind === "entryCustomer" || bind === "entryStatusFilter") {
+    state.entryLinesLimit = 100;
+    state.entrySummaryLimit = 100;
+    state.entryUncountedLimit = 100;
+  }
   if (bind === "masterGudang") {
     state.masterLocation = "";
     state.masterPage = 1;
   }
-  if (bind === "masterLocation" || bind === "masterSort") state.masterPage = 1;
+  if (bind === "masterLocation" || bind === "masterCustomer" || bind === "masterSort") state.masterPage = 1;
   render();
 });
 
 // --- Boot ---
 
+function registerServiceWorker() {
+  if (!("serviceWorker" in navigator)) return;
+  const host = window.location.hostname;
+  const isLocal = host === "localhost" || host === "127.0.0.1";
+  if (window.location.protocol !== "https:" && !isLocal) return;
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("./sw.js").catch((err) => {
+      console.warn("Service Worker dilewati:", err?.message || err);
+    });
+  });
+}
+
 async function boot() {
+  registerServiceWorker();
   render();
   const cfg = await resolveFirebaseConfig();
   if (!cfg) {

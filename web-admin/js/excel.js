@@ -16,8 +16,9 @@ import {
   roundQty,
   safeFileName,
   sanitizeRowsForExcel,
+  summarizeByCustomer,
   summarizeByItem
-} from "./utils.js";
+} from "./utils.js?v=2.2.0";
 
 function requireXlsx() {
   if (!window.XLSX) {
@@ -169,6 +170,51 @@ export function exportSessionExcel(session, entries) {
   XLSX.utils.book_append_sheet(wb, ws1, "Ringkasan Opname");
   XLSX.utils.book_append_sheet(wb, ws2, "Rekap Per Item");
   XLSX.utils.book_append_sheet(wb, ws3, "Detail Stok Aktual");
+
+  // Sheet 4 (opsional): Rekap Per Customer khusus item DPIL + MFG
+  const customerSummaries = summarizeByCustomer(summaries);
+  if (customerSummaries.length > 0) {
+    const sheet4Rows = [
+      [`REKAP CUSTOMER (DPIL + MFG) — ${session.title || ""} (${session.sessionDate || ""})`],
+      ["Hanya menghitung item dengan gudang DPIL dan location MFG."],
+      [],
+      ["No", "Customer", "Item Unik", "Jml Baris", "Sesuai", "Selisih", "Temuan", "Total Sistem", "Total Aktual", "Selisih Akhir"]
+    ];
+    customerSummaries.forEach((c, idx) => {
+      sheet4Rows.push([
+        idx + 1,
+        c.customer,
+        c.itemCount,
+        c.lineCount,
+        c.matchedCount,
+        c.varianceCount,
+        c.unlistedCount,
+        c.totalSystemQty,
+        c.totalActualQty,
+        c.netVariance
+      ]);
+    });
+    const cSys = roundQty(customerSummaries.reduce((a, c) => a + c.totalSystemQty, 0));
+    const cAct = roundQty(customerSummaries.reduce((a, c) => a + c.totalActualQty, 0));
+    sheet4Rows.push([
+      "",
+      "TOTAL DPIL + MFG",
+      customerSummaries.reduce((a, c) => a + c.itemCount, 0),
+      customerSummaries.reduce((a, c) => a + c.lineCount, 0),
+      customerSummaries.reduce((a, c) => a + c.matchedCount, 0),
+      customerSummaries.reduce((a, c) => a + c.varianceCount, 0),
+      customerSummaries.reduce((a, c) => a + c.unlistedCount, 0),
+      cSys,
+      cAct,
+      computeVariance(cAct, cSys)
+    ]);
+    const ws4 = XLSX.utils.aoa_to_sheet(sanitizeRowsForExcel(sheet4Rows));
+    ws4["!cols"] = [
+      { wch: 6 }, { wch: 28 }, { wch: 11 }, { wch: 11 }, { wch: 9 },
+      { wch: 9 }, { wch: 9 }, { wch: 14 }, { wch: 14 }, { wch: 14 }
+    ];
+    XLSX.utils.book_append_sheet(wb, ws4, "Rekap Customer DPIL-MFG");
+  }
 
   const fname = `Opname_${safeFileName(session.title)}_${session.sessionDate || "sesi"}.xlsx`;
   XLSX.writeFile(wb, fname);

@@ -3,7 +3,7 @@
  * mirroring the Android app (QtyUtils, SearchMatcher, MasterItemKey, OpnameAggregations).
  */
 
-export const APP_VERSION = "2.1.1";
+export const APP_VERSION = "2.2.0";
 export const MAX_QTY = 1_000_000_000;
 export const EPSILON = 1e-4;
 export const DECIMAL_SCALE = 4;
@@ -237,6 +237,83 @@ export function computeSessionCounts(entries) {
     varianceItems: totalItems - matchedItems,
     unlistedItems
   };
+}
+
+/**
+ * Aggregates item summaries by Customer for DPIL + MFG items only.
+ * Groups case-insensitively while preserving first-seen display casing.
+ */
+export function summarizeByCustomer(summaries) {
+  const groups = new Map();
+  for (const s of summaries || []) {
+    if (!isDpilMfg(s.gudang, s.location)) continue;
+    const rawCust = normalizeCustomerForItem(s.gudang, s.location, s.customer);
+    const label = rawCust || "(Tanpa Customer)";
+    const key = rawCust ? rawCust.toLowerCase() : "__none__";
+    if (!groups.has(key)) {
+      groups.set(key, {
+        key,
+        customer: label,
+        itemCount: 0,
+        lineCount: 0,
+        totalSystemQty: 0,
+        totalActualQty: 0,
+        netVariance: 0,
+        matchedCount: 0,
+        varianceCount: 0,
+        unlistedCount: 0
+      });
+    }
+    const g = groups.get(key);
+    g.itemCount += 1;
+    g.lineCount += Number(s.lineCount || 0);
+    g.totalSystemQty = roundQty(g.totalSystemQty + Number(s.systemQty || 0));
+    g.totalActualQty = roundQty(g.totalActualQty + Number(s.totalActualQty || 0));
+    g.netVariance = computeVariance(g.totalActualQty, g.totalSystemQty);
+    if (s.unlisted) g.unlistedCount += 1;
+    else if (isZeroQty(s.netVariance)) g.matchedCount += 1;
+    else g.varianceCount += 1;
+  }
+  return Array.from(groups.values()).sort((a, b) => {
+    if (a.key === "__none__") return 1;
+    if (b.key === "__none__") return -1;
+    return a.customer.localeCompare(b.customer, "id");
+  });
+}
+
+export function debounce(fn, waitMs = 180) {
+  let timer = null;
+  const wrapped = (...args) => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = null;
+      fn(...args);
+    }, waitMs);
+  };
+  wrapped.cancel = () => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
+  return wrapped;
+}
+
+export async function runWithConcurrency(items, concurrency, worker) {
+  const list = Array.from(items || []);
+  const results = new Array(list.length);
+  const limitCount = Math.max(1, Math.min(concurrency || 4, list.length || 1));
+  let nextIdx = 0;
+
+  async function runWorker() {
+    while (nextIdx < list.length) {
+      const idx = nextIdx++;
+      results[idx] = await worker(list[idx], idx);
+    }
+  }
+
+  await Promise.all(Array.from({ length: limitCount }, () => runWorker()));
+  return results;
 }
 
 export function esc(str) {
