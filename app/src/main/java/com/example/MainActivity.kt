@@ -125,8 +125,16 @@ private fun AppContent() {
     val appContext = context.applicationContext
     val appScope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
+    val prefs = remember(appContext) {
+        appContext.getSharedPreferences("stokopname_prefs", Context.MODE_PRIVATE)
+    }
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+    var isAuthStateResolved by remember { mutableStateOf(Firebase.auth.currentUser != null) }
     var isVerifyingLoginGate by remember { mutableStateOf(false) }
+    var isCredentialFlowActive by remember { mutableStateOf(false) }
+    var skipAutoSignIn by remember {
+        mutableStateOf(prefs.getBoolean("explicitly_signed_out", false))
+    }
     var authBlockedMessage by remember { mutableStateOf<String?>(null) }
     var loginSessionNonce by remember { mutableIntStateOf(0) }
 
@@ -139,7 +147,8 @@ private fun AppContent() {
     DisposableEffect(Unit) {
         val listener = FirebaseAuth.AuthStateListener { auth ->
             val nextUser = auth.currentUser
-            if (nextUser == null || !isVerifyingLoginGate) {
+            isAuthStateResolved = true
+            if (nextUser == null || (!isVerifyingLoginGate && !isCredentialFlowActive)) {
                 currentUser = nextUser
             }
         }
@@ -148,18 +157,25 @@ private fun AppContent() {
     }
 
     val user = currentUser
-    if (user == null || isVerifyingLoginGate) {
+    if (!isAuthStateResolved) {
+        CheckingAccessScreen()
+    } else if (user == null || isVerifyingLoginGate) {
         AuthScreen(
             initialErrorMessage = authBlockedMessage,
+            skipAutoSignIn = skipAutoSignIn,
+            authScope = appScope,
             onClearExternalError = { authBlockedMessage = null },
             onVerifyingChanged = { verifying ->
                 isVerifyingLoginGate = verifying
-                if (!verifying) {
-                    currentUser = Firebase.auth.currentUser
-                }
+            },
+            onCredentialFlowChanged = { active ->
+                isCredentialFlowActive = active
             },
             onAuthSuccess = {
+                prefs.edit().putBoolean("explicitly_signed_out", false).apply()
+                skipAutoSignIn = false
                 authBlockedMessage = null
+                isCredentialFlowActive = false
                 isVerifyingLoginGate = false
                 loginSessionNonce++
                 currentUser = Firebase.auth.currentUser
@@ -173,16 +189,22 @@ private fun AppContent() {
                 userEmail = user.email.orEmpty(),
                 userName = user.displayName.orEmpty(),
                 onRequestSignOut = {
+                    prefs.edit().putBoolean("explicitly_signed_out", true).apply()
+                    skipAutoSignIn = true
                     authBlockedMessage = null
                     isVerifyingLoginGate = false
+                    isCredentialFlowActive = false
                     signOut(credentialManager, appScope) {
                         loginSessionNonce++
                         currentUser = null
                     }
                 },
                 onForceSignOutWithMessage = { msg ->
+                    prefs.edit().putBoolean("explicitly_signed_out", true).apply()
+                    skipAutoSignIn = true
                     authBlockedMessage = msg
                     isVerifyingLoginGate = false
+                    isCredentialFlowActive = false
                     signOut(credentialManager, appScope) {
                         loginSessionNonce++
                         currentUser = null

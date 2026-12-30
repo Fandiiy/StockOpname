@@ -60,26 +60,32 @@ import com.example.auth.attemptAutoSignIn
 import com.example.auth.onGoogleSignInClicked
 import com.example.ui.theme.LocalSemanticColors
 
+import kotlinx.coroutines.CoroutineScope
+
 @Composable
 fun AuthScreen(
     initialErrorMessage: String? = null,
+    skipAutoSignIn: Boolean = false,
+    authScope: CoroutineScope? = null,
     onClearExternalError: () -> Unit = {},
     onVerifyingChanged: (Boolean) -> Unit = {},
+    onCredentialFlowChanged: (Boolean) -> Unit = {},
     onAuthSuccess: () -> Unit
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val localScope = rememberCoroutineScope()
+    val effectiveScope = authScope ?: localScope
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
     var isLoading by remember { mutableStateOf(false) }
-    var isAutoChecking by remember { mutableStateOf(true) }
+    var isAutoChecking by remember { mutableStateOf(initialErrorMessage == null && !skipAutoSignIn) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
     val displayedError = errorMessage ?: initialErrorMessage
 
     LaunchedEffect(Unit) {
-        if (initialErrorMessage != null) {
-            // Avoid instantly re-attempting auto-login right after a forced rejection/revocation.
+        if (initialErrorMessage != null || skipAutoSignIn) {
+            // Avoid re-attempting Credential Manager auto-login right after explicit logout or rejection.
             isAutoChecking = false
             return@LaunchedEffect
         }
@@ -98,7 +104,8 @@ fun AuthScreen(
                 errorMessage = msg
             },
             onVerifyingChanged = onVerifyingChanged,
-            scope = scope
+            onCredentialFlowChanged = onCredentialFlowChanged,
+            scope = effectiveScope
         )
     }
 
@@ -260,11 +267,12 @@ fun AuthScreen(
                                 isLoading = false
                                 errorMessage = msg
                             },
-                            scope = scope,
+                            scope = effectiveScope,
                             onAuthCancelled = {
                                 isLoading = false
                             },
-                            onVerifyingChanged = onVerifyingChanged
+                            onVerifyingChanged = onVerifyingChanged,
+                            onCredentialFlowChanged = onCredentialFlowChanged
                         )
                     },
                     enabled = !isLoading && !isAutoChecking,

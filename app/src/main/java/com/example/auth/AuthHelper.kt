@@ -27,6 +27,17 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
+
+private val credentialFlowActive = AtomicBoolean(false)
+
+internal fun isCredentialFlowInProgress(): Boolean = credentialFlowActive.get()
+
+internal fun tryAcquireCredentialFlow(): Boolean = credentialFlowActive.compareAndSet(false, true)
+
+internal fun releaseCredentialFlow() {
+    credentialFlowActive.set(false)
+}
 
 tailrec fun Context?.findActivity(): Activity? = when (this) {
     is Activity -> this
@@ -73,6 +84,7 @@ fun attemptAutoSignIn(
     onUnauthenticated: () -> Unit,
     onAuthRejected: (String) -> Unit = {},
     onVerifyingChanged: (Boolean) -> Unit = {},
+    onCredentialFlowChanged: (Boolean) -> Unit = {},
     scope: CoroutineScope
 ) {
     val existingUser = Firebase.auth.currentUser
@@ -84,10 +96,10 @@ fun attemptAutoSignIn(
                 credentialManager = credentialManager,
                 email = existingUser.email.orEmpty()
             )
-            onVerifyingChanged(false)
             if (rejection == null) {
                 onAuthSuccess()
             } else {
+                onVerifyingChanged(false)
                 onAuthRejected(rejection)
             }
         }
@@ -103,6 +115,12 @@ fun attemptAutoSignIn(
         onUnauthenticated()
         return
     }
+    if (!tryAcquireCredentialFlow()) {
+        onUnauthenticated()
+        return
+    }
+    onCredentialFlowChanged(true)
+
     val googleIdOption = GetGoogleIdOption.Builder()
         .setFilterByAuthorizedAccounts(true)
         .setServerClientId(clientId)
@@ -113,6 +131,7 @@ fun attemptAutoSignIn(
         .build()
 
     scope.launch {
+        var succeeded = false
         try {
             val cred = credentialManager.getCredential(activity, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
@@ -125,7 +144,7 @@ fun attemptAutoSignIn(
                 val email = authResult.user?.email.orEmpty()
                 val rejection = verifyRegisteredOrSignOut(context, credentialManager, email)
                 if (rejection == null) {
-                    onVerifyingChanged(false)
+                    succeeded = true
                     onAuthSuccess()
                 } else {
                     onVerifyingChanged(false)
@@ -135,11 +154,16 @@ fun attemptAutoSignIn(
                 onUnauthenticated()
             }
         } catch (e: CancellationException) {
-            onVerifyingChanged(false)
+            if (!succeeded) onVerifyingChanged(false)
             throw e
         } catch (_: Exception) {
-            onVerifyingChanged(false)
-            onUnauthenticated()
+            if (!succeeded) {
+                onVerifyingChanged(false)
+                onUnauthenticated()
+            }
+        } finally {
+            releaseCredentialFlow()
+            onCredentialFlowChanged(false)
         }
     }
 }
@@ -151,7 +175,8 @@ fun onGoogleSignInClicked(
     onAuthError: (String) -> Unit,
     scope: CoroutineScope,
     onAuthCancelled: () -> Unit = {},
-    onVerifyingChanged: (Boolean) -> Unit = {}
+    onVerifyingChanged: (Boolean) -> Unit = {},
+    onCredentialFlowChanged: (Boolean) -> Unit = {}
 ) {
     val activity = context.findActivity() ?: run {
         onAuthError("Konteks Activity tidak ditemukan untuk membuka Google Sign-In.")
@@ -163,12 +188,19 @@ fun onGoogleSignInClicked(
         onAuthError("Konfigurasi Google Sign-In belum lengkap.")
         return
     }
+    if (!tryAcquireCredentialFlow()) {
+        onAuthCancelled()
+        return
+    }
+    onCredentialFlowChanged(true)
+
     val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
     val request = GetCredentialRequest.Builder()
         .addCredentialOption(signInOption)
         .build()
 
     scope.launch {
+        var succeeded = false
         try {
             val cred = credentialManager.getCredential(activity, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
@@ -181,7 +213,7 @@ fun onGoogleSignInClicked(
                 val email = authResult.user?.email.orEmpty()
                 val rejection = verifyRegisteredOrSignOut(context, credentialManager, email)
                 if (rejection == null) {
-                    onVerifyingChanged(false)
+                    succeeded = true
                     onAuthSuccess()
                 } else {
                     onVerifyingChanged(false)
@@ -191,16 +223,23 @@ fun onGoogleSignInClicked(
                 onAuthError("Tipe kredensial tidak didukung.")
             }
         } catch (e: GetCredentialCancellationException) {
-            onVerifyingChanged(false)
-            Log.w("Auth", "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
-            onAuthCancelled()
+            if (!succeeded) {
+                onVerifyingChanged(false)
+                Log.w("Auth", "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
+                onAuthCancelled()
+            }
         } catch (e: CancellationException) {
-            onVerifyingChanged(false)
+            if (!succeeded) onVerifyingChanged(false)
             throw e
         } catch (e: Exception) {
-            onVerifyingChanged(false)
-            Log.e("Auth", "Google Sign-In failed", e)
-            onAuthError(e.localizedMessage ?: "Gagal masuk dengan Google.")
+            if (!succeeded) {
+                onVerifyingChanged(false)
+                Log.e("Auth", "Google Sign-In failed", e)
+                onAuthError(e.localizedMessage ?: "Gagal masuk dengan Google.")
+            }
+        } finally {
+            releaseCredentialFlow()
+            onCredentialFlowChanged(false)
         }
     }
 }
