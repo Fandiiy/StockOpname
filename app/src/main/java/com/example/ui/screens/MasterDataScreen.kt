@@ -54,6 +54,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -118,6 +119,7 @@ fun MasterDataScreen(
     showAddDialogExternal: Boolean,
     onDismissAddDialogExternal: () -> Unit,
     onRetryClick: () -> Unit = {},
+    onScannerActiveChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -151,6 +153,16 @@ fun MasterDataScreen(
     var scannedItemCode by remember { mutableStateOf("") }
     var showScannerForForm by remember { mutableStateOf(false) }
     var showScannerForSearch by remember { mutableStateOf(false) }
+    val isScannerOpen = showScannerForForm || showScannerForSearch
+
+    LaunchedEffect(isScannerOpen) {
+        onScannerActiveChanged(isScannerOpen)
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            onScannerActiveChanged(false)
+        }
+    }
 
     val importMimeTypes = remember {
         arrayOf(

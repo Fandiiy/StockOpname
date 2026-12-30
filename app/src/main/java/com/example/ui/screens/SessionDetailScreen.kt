@@ -51,6 +51,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.ui.graphics.Color
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -1446,12 +1447,12 @@ fun SessionDetailScreen(
             }
         }
 
-        // Bottom persistent quick bar
+        // Bottom persistent floating quick bar with transparent surrounding area
         if (currentEntries.isNotEmpty() && (canEdit || (readOnlyNotCreator && isAdmin))) {
             Surface(
-                color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 6.dp,
-                shadowElevation = 8.dp,
+                color = Color.Transparent,
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
@@ -1468,6 +1469,10 @@ fun SessionDetailScreen(
                         if (isAdmin) {
                             FilledTonalButton(
                                 onClick = onExportExcel,
+                                elevation = ButtonDefaults.filledTonalButtonElevation(
+                                    defaultElevation = 4.dp,
+                                    pressedElevation = 6.dp
+                                ),
                                 modifier = Modifier
                                     .heightIn(min = 48.dp)
                                     .testTag("detail_bottom_export_button")
@@ -1482,6 +1487,10 @@ fun SessionDetailScreen(
                                 lastScanFeedback = null
                                 showScanner = true
                             },
+                            elevation = ButtonDefaults.buttonElevation(
+                                defaultElevation = 6.dp,
+                                pressedElevation = 8.dp
+                            ),
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 48.dp)
@@ -1494,6 +1503,10 @@ fun SessionDetailScreen(
                     } else {
                         Button(
                             onClick = onExportExcel,
+                            elevation = ButtonDefaults.buttonElevation(
+                                defaultElevation = 6.dp,
+                                pressedElevation = 8.dp
+                            ),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 48.dp)

@@ -303,6 +303,7 @@ private fun StokOpnameShell(
             var showAddMasterDialog by remember { mutableStateOf(false) }
             var showRoleManagement by remember { mutableStateOf(false) }
             var showAuditArchive by remember { mutableStateOf(false) }
+            var isMasterScannerOpen by remember { mutableStateOf(false) }
             var pendingExport by remember { mutableStateOf<PendingExport?>(null) }
 
             // Immediately eject PIC from Admin-only tabs/screens if role changes live.
@@ -312,6 +313,7 @@ private fun StokOpnameShell(
                     showRoleManagement = false
                     showAuditArchive = false
                     showAddMasterDialog = false
+                    isMasterScannerOpen = false
                 }
             }
 
@@ -368,7 +370,8 @@ private fun StokOpnameShell(
             }
             val inSubScreen = activeSession != null ||
                 (showRoleManagement && isAdmin) ||
-                (showAuditArchive && isAdmin)
+                (showAuditArchive && isAdmin) ||
+                (currentTab == AppTab.MASTER && isMasterScannerOpen)
 
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val useRail = maxWidth >= 600.dp
@@ -664,6 +667,9 @@ private fun StokOpnameShell(
                                                     showAddDialogExternal = showAddMasterDialog,
                                                     onDismissAddDialogExternal = { showAddMasterDialog = false },
                                                     onRetryClick = { viewModel.retryLoadingData() },
+                                                    onScannerActiveChanged = { active ->
+                                                        isMasterScannerOpen = active
+                                                    },
                                                     modifier = contentMod
                                                 )
                                             }
