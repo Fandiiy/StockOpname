@@ -57,7 +57,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
-import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -216,18 +215,16 @@ private fun StokOpnameShell(
         }
     }
 
+    val appContext = context.applicationContext
     val viewModel: StokOpnameViewModel = viewModel(
         viewModelStoreOwner = sessionOwner,
         key = "${currentUserId}_$sessionNonce",
         factory = viewModelFactory {
             initializer {
-                val app = checkNotNull(this[APPLICATION_KEY]) {
-                    "APPLICATION_KEY missing from CreationExtras"
-                }
-                val prefs = app.getSharedPreferences("stokopname_prefs", Context.MODE_PRIVATE)
+                val prefs = appContext.getSharedPreferences("stokopname_prefs", Context.MODE_PRIVATE)
                 StokOpnameViewModel(
-                    repository = StockRepository(app),
-                    networkMonitor = NetworkMonitor(app),
+                    repository = StockRepository(appContext),
+                    networkMonitor = NetworkMonitor(appContext),
                     prefs = prefs,
                     currentUserId = currentUserId,
                     currentUserEmail = userEmail,

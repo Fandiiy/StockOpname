@@ -113,6 +113,8 @@ import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.common.InputImage
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.delay
 import kotlin.math.abs
@@ -234,7 +236,7 @@ fun BarcodeScannerOverlay(
                     galleryError = "Gagal memindai gambar dari galeri."
                 }
                 .addOnCompleteListener {
-                    client.close()
+                    runCatching { client.close() }
                 }
         } catch (_: Exception) {
             galleryError = "Tidak dapat membuka foto yang dipilih."
@@ -416,7 +418,7 @@ fun BarcodeScannerOverlay(
                                             selected = isSelected,
                                             onClick = {
                                                 val clamped = target.coerceAtMost(maxZoom)
-                                                cameraRef?.cameraControl?.setZoomRatio(clamped)
+                                                runCatching { cameraRef?.cameraControl?.setZoomRatio(clamped) }
                                                 currentZoom = clamped
                                             }
                                         )
@@ -483,9 +485,13 @@ fun BarcodeScannerOverlay(
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         FilledTonalIconButton(
                             onClick = {
-                                galleryScannerLauncher.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                )
+                                try {
+                                    galleryScannerLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                } catch (_: Exception) {
+                                    galleryError = "Pemilih foto tidak tersedia di perangkat ini."
+                                }
                             },
                             modifier = Modifier.testTag("scanner_gallery_button")
                         ) {
@@ -509,7 +515,7 @@ fun BarcodeScannerOverlay(
                                     if (hasFlashUnit) {
                                         val next = !torchEnabled
                                         torchEnabled = next
-                                        cameraRef?.cameraControl?.enableTorch(next)
+                                        runCatching { cameraRef?.cameraControl?.enableTorch(next) }
                                     }
                                 },
                                 enabled = hasCameraPermission && hasFlashUnit,
@@ -791,6 +797,46 @@ private fun buildScannerOptions(qrOnly: Boolean): BarcodeScannerOptions {
     return builder.build()
 }
 
+private class ManagedBarcodeScanner(val client: BarcodeScanner) {
+    private val inFlight = AtomicInteger(0)
+    private val retiring = AtomicBoolean(false)
+    private val closed = AtomicBoolean(false)
+
+    fun tryAcquire(): Boolean {
+        while (true) {
+            if (retiring.get()) return false
+            val current = inFlight.get()
+            if (inFlight.compareAndSet(current, current + 1)) {
+                if (retiring.get()) {
+                    release()
+                    return false
+                }
+                return true
+            }
+        }
+    }
+
+    fun release() {
+        val remaining = inFlight.decrementAndGet()
+        if (remaining <= 0 && retiring.get()) {
+            closeOnce()
+        }
+    }
+
+    fun retire() {
+        retiring.set(true)
+        if (inFlight.get() <= 0) {
+            closeOnce()
+        }
+    }
+
+    private fun closeOnce() {
+        if (closed.compareAndSet(false, true)) {
+            runCatching { client.close() }
+        }
+    }
+}
+
 @Suppress("UnsafeOptInUsageError")
 @Composable
 private fun CameraBarcodePreview(
@@ -805,16 +851,16 @@ private fun CameraBarcodePreview(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val executor = remember { Executors.newSingleThreadExecutor() }
-    val scannerRef = remember { AtomicReference<BarcodeScanner?>(null) }
+    val scannerRef = remember { AtomicReference<ManagedBarcodeScanner?>(null) }
 
     DisposableEffect(qrOnly) {
-        val client = BarcodeScanning.getClient(buildScannerOptions(qrOnly = qrOnly))
-        val prev = scannerRef.getAndSet(client)
-        prev?.close()
+        val managed = ManagedBarcodeScanner(
+            BarcodeScanning.getClient(buildScannerOptions(qrOnly = qrOnly))
+        )
+        scannerRef.getAndSet(managed)?.retire()
         onDispose {
-            if (scannerRef.compareAndSet(client, null)) {
-                client.close()
-            }
+            scannerRef.compareAndSet(managed, null)
+            managed.retire()
         }
     }
     var activeCamera by remember { mutableStateOf<Camera?>(null) }
@@ -844,7 +890,7 @@ private fun CameraBarcodePreview(
                     val state = cam.cameraInfo.zoomState.value ?: return false
                     val next = (state.zoomRatio * detector.scaleFactor)
                         .coerceIn(state.minZoomRatio, state.maxZoomRatio)
-                    cam.cameraControl.setZoomRatio(next)
+                    runCatching { cam.cameraControl.setZoomRatio(next) }
                     onZoomChanged(next, state.maxZoomRatio)
                     return true
                 }
@@ -856,16 +902,18 @@ private fun CameraBarcodePreview(
                 if (!wasScaling && !scaleDetector.isInProgress) {
                     val cam = activeCamera
                     if (cam != null) {
-                        val factory = previewView.meteringPointFactory
-                        val point = factory.createPoint(event.x, event.y)
-                        val action = FocusMeteringAction.Builder(
-                            point,
-                            FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE
-                        )
-                            .setAutoCancelDuration(3, TimeUnit.SECONDS)
-                            .build()
-                        cam.cameraControl.startFocusAndMetering(action)
-                        onFocusTapped(Offset(event.x, event.y))
+                        runCatching {
+                            val factory = previewView.meteringPointFactory
+                            val point = factory.createPoint(event.x, event.y)
+                            val action = FocusMeteringAction.Builder(
+                                point,
+                                FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE
+                            )
+                                .setAutoCancelDuration(3, TimeUnit.SECONDS)
+                                .build()
+                            cam.cameraControl.startFocusAndMetering(action)
+                            onFocusTapped(Offset(event.x, event.y))
+                        }
                     }
                     view.performClick()
                 }
@@ -903,27 +951,34 @@ private fun CameraBarcodePreview(
                     .build()
                 analysis.setAnalyzer(executor) { imageProxy ->
                     val mediaImage = imageProxy.image
-                    val activeScanner = scannerRef.get()
-                    if (mediaImage != null && activeScanner != null) {
-                        val image = InputImage.fromMediaImage(
-                            mediaImage,
-                            imageProxy.imageInfo.rotationDegrees
-                        )
-                        activeScanner.process(image)
-                            .addOnSuccessListener { barcodes: List<Barcode> ->
-                                val raw = barcodes.firstNotNullOfOrNull { it.rawValue }
-                                if (!raw.isNullOrBlank()) {
-                                    onBarcodeScanned(raw)
+                    val managed = scannerRef.get()
+                    if (mediaImage != null && managed != null && managed.tryAcquire()) {
+                        try {
+                            val image = InputImage.fromMediaImage(
+                                mediaImage,
+                                imageProxy.imageInfo.rotationDegrees
+                            )
+                            managed.client.process(image)
+                                .addOnSuccessListener { barcodes: List<Barcode> ->
+                                    val raw = barcodes.firstNotNullOfOrNull { it.rawValue }
+                                    if (!raw.isNullOrBlank()) {
+                                        onBarcodeScanned(raw)
+                                    }
                                 }
-                            }
-                            .addOnFailureListener { e ->
-                                Log.w("Scanner", "QR/Barcode scan gagal", e)
-                            }
-                            .addOnCompleteListener {
-                                imageProxy.close()
-                            }
+                                .addOnFailureListener { e ->
+                                    Log.w("Scanner", "QR/Barcode scan gagal", e)
+                                }
+                                .addOnCompleteListener {
+                                    managed.release()
+                                    runCatching { imageProxy.close() }
+                                }
+                        } catch (e: Exception) {
+                            Log.w("Scanner", "QR/Barcode frame gagal diproses", e)
+                            managed.release()
+                            runCatching { imageProxy.close() }
+                        }
                     } else {
-                        imageProxy.close()
+                        runCatching { imageProxy.close() }
                     }
                 }
                 cameraProvider.unbindAll()
@@ -935,7 +990,7 @@ private fun CameraBarcodePreview(
                 )
                 activeCamera = camera
                 if (camera.cameraInfo.hasFlashUnit()) {
-                    camera.cameraControl.enableTorch(torchEnabled)
+                    runCatching { camera.cameraControl.enableTorch(torchEnabled) }
                 }
                 onCameraReady(camera)
             } catch (e: Exception) {
@@ -949,7 +1004,7 @@ private fun CameraBarcodePreview(
                 boundProvider?.unbindAll()
             } catch (_: Exception) {
             }
-            scannerRef.getAndSet(null)?.close()
+            scannerRef.getAndSet(null)?.retire()
             executor.shutdown()
         }
     }
