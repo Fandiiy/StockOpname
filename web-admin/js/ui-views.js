@@ -2,7 +2,7 @@
  * Pure HTML view renderers for StokOpname Web Admin.
  * All dynamic strings are strictly escaped with `esc()`.
  */
-import { isDefaultAdminEmail } from "./firebase-service.js?v=2.2.7";
+import { isDefaultAdminEmail } from "./firebase-service.js?v=2.2.8";
 import {
   APP_VERSION,
   EPSILON,
@@ -20,7 +20,7 @@ import {
   summarizeByItem,
   summarizeProgressByLocation,
   toMillis
-} from "./utils.js?v=2.2.7";
+} from "./utils.js?v=2.2.8";
 
 const PAGE_SIZE = 100;
 const DAY_MS = 24 * 60 * 60 * 1000;

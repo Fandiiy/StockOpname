@@ -1,25 +1,25 @@
 /**
- * Service Worker for StokOpname Web Admin (v2.2.3).
+ * Service Worker for StokOpname Web Admin (v2.2.8).
  * Pre-caches same-origin versioned app shell files for fast repeat loads and
  * offline resilience while keeping Firebase Auth/Firestore streams live.
  */
-const CACHE_NAME = "stokopname-web-v2.2.7";
+const CACHE_NAME = "stokopname-web-v2.2.8";
 const APP_SHELL = [
   "./",
   "./index.html",
   "./auth-hero.jpg",
-  "./styles.css?v=2.2.7",
+  "./styles.css?v=2.2.8",
   "./icon.svg",
   "./manifest.webmanifest",
-  "./js/app.js?v=2.2.7",
-  "./js/barcode.js?v=2.2.2",
-  "./js/excel.js?v=2.2.6",
-  "./js/firebase-service.js?v=2.2.7",
-  "./js/modals.js?v=2.2.2",
-  "./js/qrcode.js?v=2.2.2",
-  "./js/report-print.js?v=2.2.2",
-  "./js/ui-views.js?v=2.2.7",
-  "./js/utils.js?v=2.2.7"
+  "./js/app.js?v=2.2.8",
+  "./js/barcode.js?v=2.2.8",
+  "./js/excel.js?v=2.2.8",
+  "./js/firebase-service.js?v=2.2.8",
+  "./js/modals.js?v=2.2.8",
+  "./js/qrcode.js?v=2.2.8",
+  "./js/report-print.js?v=2.2.8",
+  "./js/ui-views.js?v=2.2.8",
+  "./js/utils.js?v=2.2.8"
 ];
 
 self.addEventListener("install", (event) => {

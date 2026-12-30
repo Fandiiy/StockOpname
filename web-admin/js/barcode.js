@@ -3,8 +3,8 @@
  * - ISO/IEC 15417 Code 128 (Set B) with wider quiet zone (12 modules) & taller bars
  * - ISO/IEC 18004 QR Code (EC Level M) via qrcode.js for fast mobile scanning on long codes
  */
-import { buildQrSvg, encodeQrCode } from "./qrcode.js?v=2.2.2";
-import { esc, normalizeCustomerForItem } from "./utils.js?v=2.2.2";
+import { buildQrSvg, encodeQrCode } from "./qrcode.js?v=2.2.8";
+import { esc, normalizeCustomerForItem } from "./utils.js?v=2.2.8";
 
 const PATTERNS = [
   "212222", "222122", "222221", "121223", "121322", "131222", "122213", "122312",

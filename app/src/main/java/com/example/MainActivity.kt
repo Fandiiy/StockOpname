@@ -783,10 +783,15 @@ private fun StokOpnameShell(
                         dismissButton = {
                             OutlinedButton(
                                 onClick = {
-                                    if (isJson) {
-                                        saveJsonLauncher.launch(export.fileName)
-                                    } else {
-                                        saveDocumentLauncher.launch(export.fileName)
+                                    try {
+                                        if (isJson) {
+                                            saveJsonLauncher.launch(export.fileName)
+                                        } else {
+                                            saveDocumentLauncher.launch(export.fileName)
+                                        }
+                                    } catch (_: Exception) {
+                                        pendingExport = null
+                                        viewModel.emitMessage("Pemilih penyimpanan file tidak tersedia di perangkat ini.")
                                     }
                                 },
                                 modifier = Modifier.testTag("export_save_button")

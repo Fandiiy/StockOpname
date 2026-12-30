@@ -649,9 +649,13 @@ fun ReportsSyncScreen(
                             }
                             OutlinedButton(
                                 onClick = {
-                                    restoreBackupLauncher.launch(
-                                        arrayOf("application/json", "text/plain", "application/octet-stream")
-                                    )
+                                    try {
+                                        restoreBackupLauncher.launch(
+                                            arrayOf("application/json", "text/plain", "application/octet-stream")
+                                        )
+                                    } catch (_: Exception) {
+                                        restoreErrorMsg = "Pemilih file tidak tersedia di perangkat ini."
+                                    }
                                 },
                                 enabled = !isExporting && !isReadingBackup,
                                 modifier = Modifier

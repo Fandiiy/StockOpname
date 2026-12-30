@@ -433,7 +433,13 @@ fun MasterDataScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 FilledTonalButton(
-                                    onClick = { fileUploadLauncher.launch(importMimeTypes) },
+                                    onClick = {
+                                        try {
+                                            fileUploadLauncher.launch(importMimeTypes)
+                                        } catch (_: Exception) {
+                                            onMessage("Pemilih file tidak tersedia di perangkat ini.")
+                                        }
+                                    },
                                     modifier = Modifier
                                         .weight(1f)
                                         .testTag("master_import_csv_button")
@@ -448,7 +454,11 @@ fun MasterDataScreen(
                                 }
                                 OutlinedButton(
                                     onClick = {
-                                        templateSaveLauncher.launch(MasterImportParser.TEMPLATE_FILE_NAME)
+                                        try {
+                                            templateSaveLauncher.launch(MasterImportParser.TEMPLATE_FILE_NAME)
+                                        } catch (_: Exception) {
+                                            onMessage("Pemilih penyimpanan file tidak tersedia di perangkat ini.")
+                                        }
                                     },
                                     modifier = Modifier
                                         .weight(1f)
@@ -755,10 +765,20 @@ fun MasterDataScreen(
                                 title = "Master Data Masih Kosong",
                                 subtitle = "Unduh Template Excel (.xlsx) atau langsung upload file dengan kolom: Warehouse, Item, Description, U/M, Location, Customer (khusus DPIL+MFG), Location On Hand.",
                                 primaryLabel = "Upload Excel / CSV",
-                                onPrimaryClick = { fileUploadLauncher.launch(importMimeTypes) },
+                                onPrimaryClick = {
+                                    try {
+                                        fileUploadLauncher.launch(importMimeTypes)
+                                    } catch (_: Exception) {
+                                        onMessage("Pemilih file tidak tersedia di perangkat ini.")
+                                    }
+                                },
                                 secondaryLabel = "Unduh Template Excel",
                                 onSecondaryClick = {
-                                    templateSaveLauncher.launch(MasterImportParser.TEMPLATE_FILE_NAME)
+                                    try {
+                                        templateSaveLauncher.launch(MasterImportParser.TEMPLATE_FILE_NAME)
+                                    } catch (_: Exception) {
+                                        onMessage("Pemilih penyimpanan file tidak tersedia di perangkat ini.")
+                                    }
                                 }
                             )
                         }

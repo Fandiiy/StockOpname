@@ -7,7 +7,7 @@ import {
   buildLabelCardHtml,
   downloadBarcodeSvg,
   openPrintLabelsWindow
-} from "./barcode.js?v=2.2.2";
+} from "./barcode.js?v=2.2.8";
 import {
   downloadWorkspaceBackupJson,
   exportAllSessionsExcel,
@@ -15,7 +15,7 @@ import {
   exportMasterTemplateExcel,
   exportSessionExcel,
   parseMasterFile
-} from "./excel.js?v=2.2.6";
+} from "./excel.js?v=2.2.8";
 import {
   addMasterEntry,
   addUnlistedEntry,
@@ -56,7 +56,7 @@ import {
   updateOpnameEntry,
   updateOpnameSession,
   updateWorkspaceTitle
-} from "./firebase-service.js?v=2.2.7";
+} from "./firebase-service.js?v=2.2.8";
 import {
   closeModal,
   getModalRoot,
@@ -65,8 +65,8 @@ import {
   openTypedConfirmModal,
   setModalCloseHook,
   toast
-} from "./modals.js?v=2.2.2";
-import { openBeritaAcaraPrintWindow } from "./report-print.js?v=2.2.2";
+} from "./modals.js?v=2.2.8";
+import { openBeritaAcaraPrintWindow } from "./report-print.js?v=2.2.8";
 import {
   getSortedFilteredMasterItems,
   renderAppShell,
@@ -77,7 +77,7 @@ import {
   renderMasterView,
   renderMembersView,
   renderReportsSyncView
-} from "./ui-views.js?v=2.2.7";
+} from "./ui-views.js?v=2.2.8";
 import {
   clampQty,
   debounce,
@@ -92,7 +92,7 @@ import {
   runWithConcurrency,
   summarizeByItem,
   todayIsoDate
-} from "./utils.js?v=2.2.7";
+} from "./utils.js?v=2.2.8";
 
 const appRoot = document.getElementById("app");
 const modalRoot = getModalRoot();

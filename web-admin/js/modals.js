@@ -2,7 +2,7 @@
  * Reusable modal, confirmation dialog, and toast helpers for StokOpname Web Admin.
  * Extracted from app.js to keep the main controller modular and maintainable.
  */
-import { esc } from "./utils.js?v=2.2.2";
+import { esc } from "./utils.js?v=2.2.8";
 
 const modalRoot = document.getElementById("modal-root");
 const toastRoot = document.getElementById("toast-root");

@@ -478,9 +478,14 @@ fun BarcodeGeneratorDialog(
                             if (bmp != null) {
                                 pendingPngBytes = BarcodeGenerator.bitmapToPngBytes(bmp)
                                 bmp.recycle()
-                                savePngLauncher.launch(
-                                    BarcodeGenerator.suggestedPngFileName(cleanCode, selectedFormat)
-                                )
+                                try {
+                                    savePngLauncher.launch(
+                                        BarcodeGenerator.suggestedPngFileName(cleanCode, selectedFormat)
+                                    )
+                                } catch (_: Exception) {
+                                    pendingPngBytes = null
+                                    onMessage("Pemilih penyimpanan file tidak tersedia di perangkat ini.")
+                                }
                             }
                         },
                         modifier = Modifier

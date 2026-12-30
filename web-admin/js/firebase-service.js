@@ -44,7 +44,7 @@ import {
   todayIsoDate,
   toMillis,
   unlistedMasterItemId
-} from "./utils.js?v=2.2.2";
+} from "./utils.js?v=2.2.8";
 
 const CONFIG_STORAGE_KEY = "stokopname_firebase_web_config";
 const MAX_BATCH_OPS = 400;

@@ -338,7 +338,11 @@ fun BulkBarcodeDownloadDialog(
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = {
-                                savePdfLauncher.launch(BarcodeGenerator.suggestedBulkPdfFileName())
+                                try {
+                                    savePdfLauncher.launch(BarcodeGenerator.suggestedBulkPdfFileName())
+                                } catch (_: Exception) {
+                                    onMessage("Pemilih penyimpanan file tidak tersedia di perangkat ini.")
+                                }
                             },
                             enabled = targetItems.isNotEmpty(),
                             modifier = Modifier
@@ -453,7 +457,11 @@ fun BulkBarcodeDownloadDialog(
 
                         OutlinedButton(
                             onClick = {
-                                saveZipLauncher.launch(BarcodeGenerator.suggestedBulkZipFileName())
+                                try {
+                                    saveZipLauncher.launch(BarcodeGenerator.suggestedBulkZipFileName())
+                                } catch (_: Exception) {
+                                    onMessage("Pemilih penyimpanan file tidak tersedia di perangkat ini.")
+                                }
                             },
                             enabled = targetItems.isNotEmpty(),
                             modifier = Modifier
