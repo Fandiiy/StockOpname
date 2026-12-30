@@ -62,6 +62,7 @@ import com.example.data.MasterItem
 import com.example.data.OpnameEntry
 import com.example.data.QtyUtils
 import com.example.data.SearchMatcher
+import com.example.ui.components.EMPTY_CUSTOMER_FILTER
 import com.example.ui.components.GudangLocationFilterPanel
 import com.example.ui.components.VarianceBadge
 import com.example.ui.theme.LocalSemanticColors
@@ -547,10 +548,11 @@ internal fun MasterPickerSheet(
     var query by remember { mutableStateOf("") }
     var selectedGudang by remember { mutableStateOf<String?>(null) }
     var selectedLocation by remember { mutableStateOf<String?>(null) }
+    var selectedCustomer by remember { mutableStateOf<String?>(null) }
     var displayLimit by remember { mutableIntStateOf(PICKER_PAGE_SIZE) }
     val semantic = LocalSemanticColors.current
 
-    LaunchedEffect(query, selectedGudang, selectedLocation) {
+    LaunchedEffect(query, selectedGudang, selectedLocation, selectedCustomer) {
         displayLimit = PICKER_PAGE_SIZE
     }
 
@@ -572,15 +574,51 @@ internal fun MasterPickerSheet(
                 .sortedBy { it.lowercase() }
         }
     }
-    val hasActiveFilter = query.isNotBlank() || selectedGudang != null || selectedLocation != null
+    val dpilMfgPool by remember(masterItems, selectedGudang, selectedLocation) {
+        derivedStateOf {
+            masterItems.filter {
+                AppConfig.isDpilMfg(it.gudang, it.location) &&
+                    (selectedGudang == null || it.gudang.trim().equals(selectedGudang, ignoreCase = true)) &&
+                    (selectedLocation == null || it.location.trim().equals(selectedLocation, ignoreCase = true))
+            }
+        }
+    }
+    val availableCustomers by remember(dpilMfgPool) {
+        derivedStateOf {
+            dpilMfgPool
+                .map { AppConfig.normalizeCustomerForItem(it.gudang, it.location, it.customer).trim() }
+                .filter { it.isNotEmpty() }
+                .distinctBy { it.lowercase() }
+                .sortedBy { it.lowercase() }
+        }
+    }
+    val hasEmptyCustomer by remember(dpilMfgPool) {
+        derivedStateOf {
+            dpilMfgPool.any {
+                AppConfig.normalizeCustomerForItem(it.gudang, it.location, it.customer).isBlank()
+            }
+        }
+    }
+    val hasActiveFilter = query.isNotBlank() ||
+        selectedGudang != null ||
+        selectedLocation != null ||
+        selectedCustomer != null
 
-    val filtered by remember(masterItems, query, selectedGudang, selectedLocation) {
+    val filtered by remember(masterItems, query, selectedGudang, selectedLocation, selectedCustomer) {
         derivedStateOf {
             masterItems.filter { item ->
                 val matchesGudang = selectedGudang == null ||
                     item.gudang.trim().equals(selectedGudang, ignoreCase = true)
                 val matchesLocation = selectedLocation == null ||
                     item.location.trim().equals(selectedLocation, ignoreCase = true)
+                val matchesCustomer = when (selectedCustomer) {
+                    null -> true
+                    EMPTY_CUSTOMER_FILTER -> AppConfig.isDpilMfg(item.gudang, item.location) &&
+                        AppConfig.normalizeCustomerForItem(item.gudang, item.location, item.customer).isBlank()
+                    else -> AppConfig.isDpilMfg(item.gudang, item.location) &&
+                        AppConfig.normalizeCustomerForItem(item.gudang, item.location, item.customer)
+                            .equals(selectedCustomer, ignoreCase = true)
+                }
                 val matchesQuery = SearchMatcher.matchesAny(
                     query,
                     item.itemCode,
@@ -589,7 +627,7 @@ internal fun MasterPickerSheet(
                     item.gudang,
                     item.customer
                 )
-                matchesGudang && matchesLocation && matchesQuery
+                matchesGudang && matchesLocation && matchesCustomer && matchesQuery
             }
         }
     }
@@ -612,7 +650,7 @@ internal fun MasterPickerSheet(
                 style = MaterialTheme.typography.titleLarge
             )
             Text(
-                text = "Pilih barang atau filter berdasarkan gudang dan location.",
+                text = "Pilih barang atau filter berdasarkan gudang, location, dan customer.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -640,13 +678,18 @@ internal fun MasterPickerSheet(
                     .fillMaxWidth()
                     .testTag("master_picker_search")
             )
-            if (masterItems.isNotEmpty() && (availableGudang.isNotEmpty() || availableLocations.isNotEmpty())) {
+            if (masterItems.isNotEmpty() &&
+                (availableGudang.isNotEmpty() || availableLocations.isNotEmpty() || availableCustomers.isNotEmpty() || hasEmptyCustomer || hasActiveFilter)
+            ) {
                 Spacer(modifier = Modifier.height(8.dp))
                 GudangLocationFilterPanel(
                     availableGudang = availableGudang,
                     availableLocations = availableLocations,
+                    availableCustomers = availableCustomers,
+                    hasEmptyCustomer = hasEmptyCustomer,
                     selectedGudang = selectedGudang,
                     selectedLocation = selectedLocation,
+                    selectedCustomer = selectedCustomer,
                     hasActiveFilter = hasActiveFilter,
                     filteredCount = filtered.size,
                     totalCount = masterItems.size,
@@ -660,12 +703,22 @@ internal fun MasterPickerSheet(
                             }
                             if (!stillValid) selectedLocation = null
                         }
+                        if (newGudang != null && !newGudang.equals("DPIL", ignoreCase = true)) {
+                            selectedCustomer = null
+                        }
                     },
-                    onSelectLocation = { selectedLocation = it },
+                    onSelectLocation = { newLocation ->
+                        selectedLocation = newLocation
+                        if (newLocation != null && !newLocation.equals("MFG", ignoreCase = true)) {
+                            selectedCustomer = null
+                        }
+                    },
+                    onSelectCustomer = { selectedCustomer = it },
                     onResetFilters = {
                         query = ""
                         selectedGudang = null
                         selectedLocation = null
+                        selectedCustomer = null
                     }
                 )
             }
@@ -726,6 +779,7 @@ internal fun MasterPickerSheet(
                             query = ""
                             selectedGudang = null
                             selectedLocation = null
+                            selectedCustomer = null
                         },
                         modifier = Modifier
                             .heightIn(min = 48.dp)

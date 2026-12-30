@@ -8,8 +8,10 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import com.example.data.MasterItem
 import com.example.ui.components.EMPTY_CUSTOMER_FILTER
 import com.example.ui.components.GudangLocationFilterPanel
+import com.example.ui.screens.MasterPickerSheet
 import com.example.ui.theme.StokOpnameTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -80,5 +82,41 @@ class CustomerFilterDropdownTest {
         composeTestRule.waitForIdle()
         assertEquals(EMPTY_CUSTOMER_FILTER, selectedCustomer)
         composeTestRule.onNodeWithText("(Kosong)").assertIsDisplayed()
+    }
+
+    @Test
+    fun `MasterPickerSheet filters DPIL MFG items using customer dropdown`() {
+        val items = listOf(
+            MasterItem(id = "1", itemCode = "ITM-A", description = "Barang A", gudang = "DPIL", location = "MFG", customer = "CV GEMA ABADI JAYA"),
+            MasterItem(id = "2", itemCode = "ITM-B", description = "Barang B", gudang = "DPIL", location = "MFG", customer = "CV HADI SENTOSA"),
+            MasterItem(id = "3", itemCode = "ITM-C", description = "Barang C", gudang = "DPIL", location = "PFG", customer = "")
+        )
+
+        composeTestRule.setContent {
+            StokOpnameTheme {
+                MasterPickerSheet(
+                    masterItems = items,
+                    countedEntriesByMaster = emptyMap(),
+                    showSystemQty = false,
+                    onSelectItem = {},
+                    onDismiss = {}
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("picker_filter_customer_dropdown")
+            .assertIsDisplayed()
+            .performClick()
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("picker_filter_customer_CV GEMA ABADI JAYA")
+            .assertIsDisplayed()
+            .performClick()
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("ITM-A", substring = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("ITM-B", substring = true).assertDoesNotExist()
+        composeTestRule.onNodeWithText("ITM-C", substring = true).assertDoesNotExist()
     }
 }
