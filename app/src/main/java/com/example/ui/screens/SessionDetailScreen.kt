@@ -1436,14 +1436,6 @@ fun SessionDetailScreen(
                                     isEditable = canEdit,
                                     canDelete = canEdit,
                                     isPendingSync = pendingEntryIds.contains(entry.id),
-                                    onDecrement = {
-                                        val next = QtyUtils.clampQty(entry.actualQty - 1.0)
-                                        onAdjustEntry(entry, next, entry.note, entry.customer)
-                                    },
-                                    onIncrement = {
-                                        val next = QtyUtils.clampQty(entry.actualQty + 1.0)
-                                        onAdjustEntry(entry, next, entry.note, entry.customer)
-                                    },
                                     onEditDetail = { editingEntry = entry },
                                     onDelete = { deletingEntry = entry }
                                 )
