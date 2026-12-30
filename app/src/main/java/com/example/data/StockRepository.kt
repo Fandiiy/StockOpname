@@ -1781,6 +1781,228 @@ class StockRepository(
         }
     }
 
+    suspend fun restoreWorkspaceBackup(
+        workspaceId: String,
+        payload: BackupAndReportHelper.BackupRestorePayload,
+        existingMasterItems: List<MasterItem>,
+        isOnline: Boolean,
+        onProgress: (done: Int, total: Int, detail: String) -> Unit = { _, _, _ -> }
+    ): Result<BackupRestoreResult> {
+        var docPath = "users/$workspaceId"
+        return try {
+            requireUserId()
+            val actorEmail = auth.currentUser?.email.orEmpty().trim().lowercase()
+            require(actorEmail.isNotEmpty()) { "Email akun tidak ditemukan." }
+
+            // Deduplicate incoming master items by composite key (Item + Gudang + Location)
+            val dedupedMaster = linkedMapOf<String, MasterItemDraft>()
+            for (draft in payload.masterItems) {
+                val itemCode = draft.itemCode.trim().take(64)
+                val description = draft.description.trim().take(160)
+                if (itemCode.isEmpty() || description.isEmpty()) continue
+                val wh = draft.gudang.trim().take(80)
+                val loc = draft.location.trim().take(60)
+                val key = MasterItemKey.of(itemCode, wh, loc)
+                dedupedMaster[key] = draft.copy(
+                    itemCode = itemCode,
+                    description = description,
+                    um = draft.um.trim().ifBlank { "Pcs" }.take(24),
+                    location = loc,
+                    gudang = wh,
+                    customer = AppConfig.normalizeCustomerForItem(wh, loc, draft.customer),
+                    qty = QtyUtils.clampQty(draft.qty)
+                )
+            }
+            val uniqueMasters = dedupedMaster.values.toList()
+            val totalSteps = (uniqueMasters.size + payload.totalEntryCount + payload.sessions.size).coerceAtLeast(1)
+            var doneSteps = 0
+
+            val existingIdByKey = existingMasterItems.associateBy(
+                keySelector = { MasterItemKey.of(it) },
+                valueTransform = { it.id }
+            ).toMutableMap()
+
+            var masterCreated = 0
+            var masterUpdated = 0
+            docPath = "users/$workspaceId/master_items"
+            for (chunk in uniqueMasters.chunked(350)) {
+                val batch = db.batch()
+                for (draft in chunk) {
+                    val key = MasterItemKey.of(draft)
+                    val existingId = existingIdByKey[key]
+                    if (existingId != null) {
+                        batch.update(
+                            masterCollection(workspaceId).document(existingId),
+                            mapOf(
+                                "itemCode" to draft.itemCode,
+                                "description" to draft.description,
+                                "um" to draft.um,
+                                "location" to draft.location,
+                                "gudang" to draft.gudang,
+                                "customer" to draft.customer,
+                                "qty" to draft.qty,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                        masterUpdated++
+                    } else {
+                        val docRef = masterCollection(workspaceId).document()
+                        existingIdByKey[key] = docRef.id
+                        batch.set(
+                            docRef,
+                            mapOf(
+                                "itemCode" to draft.itemCode,
+                                "description" to draft.description,
+                                "um" to draft.um,
+                                "location" to draft.location,
+                                "gudang" to draft.gudang,
+                                "customer" to draft.customer,
+                                "qty" to draft.qty,
+                                "createdAt" to FieldValue.serverTimestamp(),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                        masterCreated++
+                    }
+                    doneSteps++
+                }
+                awaitWriteOrQueued(batch.commit(), isOnline)
+                onProgress(
+                    doneSteps,
+                    totalSteps,
+                    "Memulihkan Master Data ($doneSteps/${uniqueMasters.size})…"
+                )
+            }
+
+            var sessionsRestored = 0
+            var entriesRestored = 0
+            for (session in payload.sessions) {
+                val newSessionRef = sessionsCollection(workspaceId).document()
+                val newSessionId = newSessionRef.id
+                docPath = newSessionRef.path
+
+                val mappedEntries = session.entries.map { entry ->
+                    val wh = entry.gudang.trim().take(80)
+                    val loc = entry.location.trim().take(60)
+                    val key = MasterItemKey.of(entry.itemCode, wh, loc)
+                    val resolvedMasterId = if (!entry.unlisted) {
+                        existingIdByKey[key] ?: entry.masterItemId
+                    } else {
+                        entry.masterItemId
+                    }
+                    OpnameEntry(
+                        masterItemId = resolvedMasterId,
+                        itemCode = entry.itemCode,
+                        description = entry.description,
+                        um = entry.um,
+                        location = loc,
+                        gudang = wh,
+                        customer = AppConfig.normalizeCustomerForItem(wh, loc, entry.customer),
+                        systemQty = if (entry.unlisted) 0.0 else QtyUtils.clampQty(entry.systemQty),
+                        actualQty = QtyUtils.clampQty(entry.actualQty),
+                        variance = QtyUtils.computeVariance(
+                            QtyUtils.clampQty(entry.actualQty),
+                            if (entry.unlisted) 0.0 else QtyUtils.clampQty(entry.systemQty)
+                        ),
+                        note = entry.note,
+                        unlisted = entry.unlisted
+                    )
+                }
+                val counts = SessionSummaryCounts.fromEntries(mappedEntries)
+                val originNote = buildString {
+                    append(" [Dipulihkan dari backup")
+                    if (session.createdByEmail.isNotBlank() && !session.createdByEmail.equals(actorEmail, ignoreCase = true)) {
+                        append("; pembuat awal: ")
+                        append(session.createdByEmail)
+                    }
+                    append("]")
+                }
+                val combinedNotes = (session.notes.trim() + originNote).trim().take(400)
+
+                val sessionMap = mapOf(
+                    "sessionDate" to session.sessionDate.take(10),
+                    "title" to session.title.trim().take(100),
+                    "warehouse" to session.warehouse.trim().take(80),
+                    "picCounter" to session.picCounter.trim().ifBlank { "-" }.take(80),
+                    "picChecker" to session.picChecker.trim().ifBlank { "-" }.take(80),
+                    "notes" to combinedNotes,
+                    "status" to SessionStatus.DRAFT.wireValue,
+                    "totalItems" to counts.totalItems,
+                    "matchedItems" to counts.matchedItems,
+                    "varianceItems" to counts.varianceItems,
+                    "createdByRole" to UserRole.ADMIN.wireValue,
+                    "createdByEmail" to actorEmail,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                awaitWriteOrQueued(newSessionRef.set(sessionMap), isOnline)
+
+                for (chunk in mappedEntries.chunked(350)) {
+                    val batch = db.batch()
+                    chunk.forEach { entry ->
+                        val entryRef = entriesCollection(workspaceId, newSessionId).document()
+                        val safeMasterId = entry.masterItemId.trim()
+                            .replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
+                            .ifBlank { entryRef.id }
+                            .take(128)
+                        val entryMap = mutableMapOf<String, Any>(
+                            "masterItemId" to safeMasterId,
+                            "itemCode" to entry.itemCode.trim().take(64).ifBlank { "ITEM" },
+                            "description" to entry.description.trim().take(160).ifBlank { "-" },
+                            "um" to entry.um.trim().ifBlank { "Pcs" }.take(24),
+                            "location" to entry.location.trim().take(60),
+                            "gudang" to entry.gudang.trim().take(80),
+                            "customer" to AppConfig.normalizeCustomerForItem(entry.gudang, entry.location, entry.customer),
+                            "systemQty" to entry.systemQty,
+                            "actualQty" to entry.actualQty,
+                            "variance" to entry.variance,
+                            "note" to entry.note.trim().take(240),
+                            "countedAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                        if (entry.unlisted) {
+                            entryMap["unlisted"] = true
+                        }
+                        batch.set(entryRef, entryMap)
+                        entriesRestored++
+                        doneSteps++
+                    }
+                    awaitWriteOrQueued(batch.commit(), isOnline)
+                    onProgress(doneSteps, totalSteps, "Memulihkan sesi \"${session.title}\"…")
+                }
+
+                if (session.status.equals(SessionStatus.SELESAI.wireValue, ignoreCase = true)) {
+                    awaitWriteOrQueued(
+                        newSessionRef.update(
+                            mapOf(
+                                "status" to SessionStatus.SELESAI.wireValue,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ),
+                        isOnline
+                    )
+                }
+                sessionsRestored++
+                doneSteps++
+                onProgress(doneSteps, totalSteps, "Sesi $sessionsRestored/${payload.sessions.size} selesai…")
+            }
+
+            Result.success(
+                BackupRestoreResult(
+                    masterCreated = masterCreated,
+                    masterUpdated = masterUpdated,
+                    sessionsRestored = sessionsRestored,
+                    entriesRestored = entriesRestored
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
     companion object {
         private val DATE_REGEX = Regex("^\\d{4}-\\d{2}-\\d{2}$")
         private val EMAIL_REGEX = Regex("^[a-z0-9_.+\\-]+@[a-z0-9\\-]+(\\.[a-z0-9\\-]+)+$")
@@ -1788,3 +2010,10 @@ class StockRepository(
         private const val SYNC_TIMEOUT_MS = 10000L
     }
 }
+
+data class BackupRestoreResult(
+    val masterCreated: Int,
+    val masterUpdated: Int,
+    val sessionsRestored: Int,
+    val entriesRestored: Int
+)

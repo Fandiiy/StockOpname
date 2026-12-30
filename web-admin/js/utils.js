@@ -371,3 +371,214 @@ export async function unlistedMasterItemId(itemCode, gudang, location) {
   const slug = source.replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 40) || "item";
   return `unlisted_${slug}`;
 }
+
+function sanitizeBackupEntry(eObj, sIdx, eIdx) {
+  if (!eObj || typeof eObj !== "object") return null;
+  const itemCode = String(eObj.itemCode || "").trim().slice(0, 64);
+  const description = String(eObj.description || "").trim().slice(0, 160);
+  if (!itemCode || !description) return null;
+  const gudang = String(eObj.gudang || "").trim().slice(0, 80);
+  const location = String(eObj.location || "").trim().slice(0, 60);
+  const unlisted = Boolean(eObj.unlisted);
+  const rawSys = Number(eObj.systemQty);
+  const rawAct = Number(eObj.actualQty);
+  const systemQty = unlisted ? 0 : clampQty(Number.isFinite(rawSys) ? rawSys : 0);
+  const actualQty = clampQty(Number.isFinite(rawAct) ? rawAct : 0);
+  const rawMasterId = String(eObj.masterItemId || "")
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, "_")
+    .slice(0, 128) || `restored_${sIdx}_${eIdx}`;
+  return {
+    masterItemId: rawMasterId,
+    itemCode,
+    description,
+    um: String(eObj.um || "Pcs").trim().slice(0, 24) || "Pcs",
+    location,
+    gudang,
+    customer: normalizeCustomerForItem(gudang, location, eObj.customer),
+    systemQty,
+    actualQty,
+    variance: computeVariance(actualQty, systemQty),
+    note: String(eObj.note || "").trim().slice(0, 240),
+    unlisted
+  };
+}
+
+export const MAX_BACKUP_FILE_BYTES = 10 * 1024 * 1024;
+export const MAX_BACKUP_MASTER_ITEMS = 50000;
+export const MAX_BACKUP_SESSIONS = 500;
+export const MAX_BACKUP_TOTAL_ENTRIES = 50000;
+
+export function parseAndValidateBackupJson(rawText, byteSize = 0) {
+  const actualBytes = byteSize > 0 ? byteSize : String(rawText || "").length;
+  if (actualBytes <= 0) {
+    throw new Error("File backup kosong.");
+  }
+  if (actualBytes > MAX_BACKUP_FILE_BYTES) {
+    throw new Error(`Ukuran file backup melebihi batas maksimal ${MAX_BACKUP_FILE_BYTES / (1024 * 1024)} MB.`);
+  }
+  let root;
+  try {
+    root = JSON.parse(String(rawText || "").replace(/^\uFEFF/, ""));
+  } catch {
+    throw new Error("Isi file bukan format JSON yang valid.");
+  }
+  if (!root || typeof root !== "object" || Array.isArray(root)) {
+    throw new Error("Format JSON tidak dikenali.");
+  }
+  const hasMaster = Array.isArray(root.masterItems);
+  const hasSessions = Array.isArray(root.sessions);
+  if (!hasMaster && !hasSessions) {
+    throw new Error("Format JSON tidak dikenali. Pastikan file berasal dari Backup Lengkap StokOpname.");
+  }
+
+  const fallbackDate = todayIsoDate();
+  const masterItems = [];
+  if (hasMaster) {
+    if (root.masterItems.length > MAX_BACKUP_MASTER_ITEMS) {
+      throw new Error(`Jumlah Master Data melebihi batas aman (${MAX_BACKUP_MASTER_ITEMS} item).`);
+    }
+    for (const obj of root.masterItems) {
+      if (!obj || typeof obj !== "object") continue;
+      const itemCode = String(obj.itemCode || "").trim().slice(0, 64);
+      const description = String(obj.description || "").trim().slice(0, 160);
+      if (!itemCode || !description) continue;
+      const gudang = String(obj.gudang || "").trim().slice(0, 80);
+      const location = String(obj.location || "").trim().slice(0, 60);
+      const customer = normalizeCustomerForItem(gudang, location, obj.customer);
+      const um = String(obj.um || "Pcs").trim().slice(0, 24) || "Pcs";
+      const rawQty = Number(obj.qty);
+      const qty = clampQty(Number.isFinite(rawQty) ? rawQty : 0);
+      masterItems.push({ itemCode, description, um, gudang, location, customer, qty });
+    }
+  }
+
+  const sessions = [];
+  let totalEntryCount = 0;
+  if (hasSessions) {
+    if (root.sessions.length > MAX_BACKUP_SESSIONS) {
+      throw new Error(`Jumlah sesi melebihi batas aman (${MAX_BACKUP_SESSIONS} sesi).`);
+    }
+    root.sessions.forEach((sObj, sIdx) => {
+      if (!sObj || typeof sObj !== "object") return;
+      const title = String(sObj.title || "").trim().slice(0, 100);
+      if (!title) return;
+      const rawDate = String(sObj.sessionDate || "").trim();
+      const sessionDate = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : fallbackDate;
+      const status = String(sObj.status || "DRAFT").trim().toUpperCase() === "SELESAI" ? "SELESAI" : "DRAFT";
+      const entries = [];
+      if (Array.isArray(sObj.entries)) {
+        totalEntryCount += sObj.entries.length;
+        if (totalEntryCount > MAX_BACKUP_TOTAL_ENTRIES) {
+          throw new Error(`Total baris hitungan melebihi batas aman (${MAX_BACKUP_TOTAL_ENTRIES} baris).`);
+        }
+        sObj.entries.forEach((eObj, eIdx) => {
+          const sanitized = sanitizeBackupEntry(eObj, sIdx, eIdx);
+          if (sanitized) entries.push(sanitized);
+        });
+      }
+      sessions.push({
+        sessionDate,
+        title,
+        warehouse: String(sObj.warehouse || "").trim().slice(0, 80),
+        picCounter: String(sObj.picCounter || "-").trim().slice(0, 80) || "-",
+        picChecker: String(sObj.picChecker || "-").trim().slice(0, 80) || "-",
+        notes: String(sObj.notes || "").trim().slice(0, 400),
+        status,
+        createdByEmail: String(sObj.createdByEmail || "").trim().toLowerCase().slice(0, 120),
+        entries
+      });
+    });
+  }
+
+  if (masterItems.length === 0 && sessions.length === 0) {
+    throw new Error("File backup tidak berisi Master Data maupun Sesi Opname yang valid.");
+  }
+
+  return {
+    workspaceTitle: String(root.workspaceTitle || "").trim().slice(0, 100),
+    exportedAt: String(root.exportedAt || "").trim().slice(0, 40),
+    masterItems,
+    sessions,
+    totalEntryCount
+  };
+}
+
+/**
+ * Progress coverage & accuracy rollup grouped by (gudang, location).
+ */
+export function summarizeProgressByLocation(masterItems, entries) {
+  if (!Array.isArray(masterItems) || masterItems.length === 0) return [];
+  const countedMap = new Map();
+  for (const s of summarizeByItem((entries || []).filter((e) => !e.unlisted))) {
+    countedMap.set(s.masterKey, s);
+  }
+  const groups = new Map();
+  for (const item of masterItems) {
+    const gudang = String(item.gudang || "").trim();
+    const location = String(item.location || "").trim();
+    const key = `${gudang.toLowerCase()}||${location.toLowerCase()}`;
+    if (!groups.has(key)) {
+      groups.set(key, {
+        key,
+        gudang,
+        location,
+        totalMaster: 0,
+        countedMaster: 0,
+        matchedItems: 0,
+        varianceItems: 0
+      });
+    }
+    const g = groups.get(key);
+    g.totalMaster += 1;
+    const summary = countedMap.get(item.id);
+    if (summary) {
+      g.countedMaster += 1;
+      if (isZeroQty(summary.netVariance)) g.matchedItems += 1;
+      else g.varianceItems += 1;
+    }
+  }
+  return Array.from(groups.values())
+    .map((g) => {
+      const percent = g.totalMaster > 0 ? Math.min(100, Math.round((g.countedMaster / g.totalMaster) * 100)) : 0;
+      return {
+        ...g,
+        remainingMaster: Math.max(0, g.totalMaster - g.countedMaster),
+        percent
+      };
+    })
+    .sort((a, b) => a.gudang.localeCompare(b.gudang, "id") || a.location.localeCompare(b.location, "id"));
+}
+
+/**
+ * Builds period-over-period accuracy comparison rows (newest first).
+ */
+export function computePeriodComparison(sessions) {
+  if (!Array.isArray(sessions) || sessions.length === 0) return [];
+  const chronological = [...sessions].sort(
+    (a, b) => String(a.sessionDate || "").localeCompare(String(b.sessionDate || "")) ||
+      String(a.title || "").localeCompare(String(b.title || ""), "id")
+  );
+  let prevAccuracy = null;
+  const rows = chronological.map((s) => {
+    const totalItems = Math.max(0, Number(s.totalItems || 0));
+    const matchedItems = Math.min(totalItems, Math.max(0, Number(s.matchedItems || 0)));
+    const varianceItems = Math.max(0, Number(s.varianceItems || 0));
+    const accuracyPercent = totalItems > 0 ? (matchedItems * 100) / totalItems : 0;
+    const accuracyDeltaPercent = totalItems > 0 && prevAccuracy !== null ? accuracyPercent - prevAccuracy : null;
+    if (totalItems > 0) prevAccuracy = accuracyPercent;
+    return {
+      sessionId: s.id,
+      sessionDate: s.sessionDate || "",
+      title: s.title || "",
+      warehouse: s.warehouse || "",
+      status: s.status || "DRAFT",
+      totalItems,
+      matchedItems,
+      varianceItems,
+      accuracyPercent,
+      accuracyDeltaPercent
+    };
+  });
+  return rows.reverse();
+}

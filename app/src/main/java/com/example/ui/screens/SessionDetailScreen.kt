@@ -37,6 +37,8 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.LockOpen
@@ -58,6 +60,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -163,6 +166,7 @@ fun SessionDetailScreen(
     var selectedLocation by remember { mutableStateOf<String?>(null) }
     var selectedCustomer by remember { mutableStateOf<String?>(null) }
     var entryFilterMode by remember { mutableStateOf(EntryFilterMode.SEMUA) }
+    var showAllLocationProgress by remember { mutableStateOf(false) }
 
     LaunchedEffect(rawSearchQuery) {
         if (rawSearchQuery.isBlank()) {
@@ -1024,6 +1028,146 @@ fun SessionDetailScreen(
                                             label = { Text(label) },
                                             modifier = Modifier.testTag("detail_status_filter_${mode.name.lowercase()}")
                                         )
+                                    }
+                                }
+                            }
+
+                            val locationProgress = remember(masterItems, currentEntries) {
+                                OpnameAggregations.summarizeProgressByLocation(masterItems, currentEntries)
+                            }
+                            if (locationProgress.isNotEmpty()) {
+                                val displayedRows = if (showAllLocationProgress) locationProgress else locationProgress.take(4)
+                                Surface(
+                                    shape = MaterialTheme.shapes.medium,
+                                    color = MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("detail_location_progress_card")
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                text = "Progres per Gudang / Lokasi",
+                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                            Text(
+                                                text = "${locationProgress.count { it.countedMaster >= it.totalMaster }}/${locationProgress.size} selesai",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        displayedRows.forEachIndexed { idx, row ->
+                                            val rowGudang = row.gudang.ifBlank { null }
+                                            val rowLocation = row.location.ifBlank { null }
+                                            val isSelected = (rowGudang != null || rowLocation != null) &&
+                                                selectedGudang.equals(rowGudang, ignoreCase = true) &&
+                                                selectedLocation.equals(rowLocation, ignoreCase = true)
+                                            val barColor = when {
+                                                row.percent >= 100 -> semantic.success
+                                                row.percent >= 50 -> semantic.warning
+                                                else -> MaterialTheme.colorScheme.primary
+                                            }
+                                            Surface(
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = if (isSelected) {
+                                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                                                } else {
+                                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                                                },
+                                                border = if (isSelected) {
+                                                    BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
+                                                } else null,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(min = 48.dp)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .clickable {
+                                                        if (isSelected) {
+                                                            selectedGudang = null
+                                                            selectedLocation = null
+                                                        } else {
+                                                            selectedGudang = rowGudang
+                                                            selectedLocation = rowLocation
+                                                        }
+                                                    }
+                                                    .testTag("detail_loc_progress_${idx}")
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.SpaceBetween
+                                                    ) {
+                                                        Text(
+                                                            text = "${row.displayGudang} • ${row.displayLocation}",
+                                                            style = MaterialTheme.typography.labelLarge,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.weight(1f)
+                                                        )
+                                                        Text(
+                                                            text = "${row.countedMaster}/${row.totalMaster} (${row.percent}%)",
+                                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                            color = barColor
+                                                        )
+                                                    }
+                                                    LinearProgressIndicator(
+                                                        progress = { row.fraction },
+                                                        color = barColor,
+                                                        trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .height(5.dp)
+                                                            .clip(RoundedCornerShape(999.dp))
+                                                    )
+                                                    if (isAdmin && row.countedMaster > 0) {
+                                                        Text(
+                                                            text = "Sesuai: ${row.matchedItems}  •  Selisih: ${row.varianceItems}  •  Sisa: ${row.remainingMaster}",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    } else {
+                                                        Text(
+                                                            text = "Ketuk untuk filter  •  Sisa: ${row.remainingMaster}",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if (locationProgress.size > 4) {
+                                            TextButton(
+                                                onClick = { showAllLocationProgress = !showAllLocationProgress },
+                                                modifier = Modifier
+                                                    .align(Alignment.End)
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("detail_loc_progress_toggle")
+                                            ) {
+                                                Text(
+                                                    if (showAllLocationProgress) "Tampilkan Ringkas"
+                                                    else "Lihat Semua (${locationProgress.size})"
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Icon(
+                                                    imageVector = if (showAllLocationProgress) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }

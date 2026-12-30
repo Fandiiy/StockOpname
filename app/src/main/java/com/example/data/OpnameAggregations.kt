@@ -138,6 +138,89 @@ object OpnameAggregations {
                     .thenBy { it.customer.lowercase() }
             )
     }
+
+    /**
+     * Progress rollup grouped by (Gudang, Location) combining Master Data coverage
+     * and counted entry accuracy. Unlisted items are excluded from master coverage denominator.
+     */
+    fun summarizeProgressByLocation(
+        masterItems: List<MasterItem>,
+        entries: List<OpnameEntry>
+    ): List<LocationProgressSummary> {
+        if (masterItems.isEmpty()) return emptyList()
+        val itemSummaryByMasterId = summarizeMapByItem(entries.filter { !it.unlisted })
+        val countedIds = itemSummaryByMasterId.keys
+
+        return masterItems
+            .groupBy { item ->
+                val wh = item.gudang.trim()
+                val loc = item.location.trim()
+                wh to loc
+            }
+            .entries
+            .map { (pair, group) ->
+                val (wh, loc) = pair
+                var counted = 0
+                var matched = 0
+                var variance = 0
+                group.forEach { master ->
+                    val summary = itemSummaryByMasterId[master.id]
+                    if (summary != null || countedIds.contains(master.id)) {
+                        counted++
+                        if (summary != null && QtyUtils.isZero(summary.netVariance)) {
+                            matched++
+                        } else {
+                            variance++
+                        }
+                    }
+                }
+                LocationProgressSummary(
+                    gudang = wh,
+                    location = loc,
+                    totalMaster = group.size,
+                    countedMaster = counted,
+                    matchedItems = matched,
+                    varianceItems = variance
+                )
+            }
+            .sortedWith(
+                compareBy<LocationProgressSummary> { it.gudang.lowercase() }
+                    .thenBy { it.location.lowercase() }
+            )
+    }
+
+    /**
+     * Builds period-over-period accuracy comparisons across sessions.
+     * Computes deltas in chronological order (oldest -> newest) and returns rows newest first.
+     */
+    fun computePeriodComparison(sessions: List<OpnameSession>): List<PeriodComparisonRow> {
+        if (sessions.isEmpty()) return emptyList()
+        val chronological = sessions.sortedWith(
+            compareBy<OpnameSession> { it.sessionDate }.thenBy { it.title.lowercase() }
+        )
+        var prevAccuracy: Double? = null
+        val rows = chronological.map { s ->
+            val total = s.totalItems.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+            val matched = s.matchedItems.coerceIn(0L, total.toLong()).toInt()
+            val variance = s.varianceItems.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+            val accuracy = if (total > 0) (matched.toDouble() * 100.0) / total.toDouble() else 0.0
+            val delta = if (total > 0 && prevAccuracy != null) accuracy - prevAccuracy!! else null
+            if (total > 0) prevAccuracy = accuracy
+            PeriodComparisonRow(
+                sessionId = s.id,
+                sessionDate = s.sessionDate,
+                title = s.title,
+                warehouse = s.warehouse,
+                status = s.status,
+                totalItems = total,
+                matchedItems = matched,
+                varianceItems = variance,
+                accuracyPercent = accuracy,
+                accuracyDeltaPercent = delta
+            )
+        }
+        return rows.reversed()
+    }
 }
 
 /**
@@ -154,4 +237,39 @@ data class CustomerOpnameSummary(
     val surplusItems: Int,
     val shortageItems: Int,
     val unlistedItems: Int
+)
+
+/**
+ * Progress coverage & accuracy rollup per (Gudang, Location) pair.
+ */
+data class LocationProgressSummary(
+    val gudang: String,
+    val location: String,
+    val totalMaster: Int,
+    val countedMaster: Int,
+    val matchedItems: Int,
+    val varianceItems: Int
+) {
+    val remainingMaster: Int get() = (totalMaster - countedMaster).coerceAtLeast(0)
+    val fraction: Float
+        get() = if (totalMaster > 0) (countedMaster.toFloat() / totalMaster.toFloat()).coerceIn(0f, 1f) else 0f
+    val percent: Int get() = (fraction * 100f).toInt().coerceIn(0, 100)
+    val displayGudang: String get() = gudang.ifBlank { "(Tanpa Gudang)" }
+    val displayLocation: String get() = location.ifBlank { "(Tanpa Lokasi)" }
+}
+
+/**
+ * Period-over-period accuracy comparison entry across opname sessions.
+ */
+data class PeriodComparisonRow(
+    val sessionId: String,
+    val sessionDate: String,
+    val title: String,
+    val warehouse: String,
+    val status: String,
+    val totalItems: Int,
+    val matchedItems: Int,
+    val varianceItems: Int,
+    val accuracyPercent: Double,
+    val accuracyDeltaPercent: Double?
 )

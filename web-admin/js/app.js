@@ -40,6 +40,7 @@ import {
   resolveAdminWorkspace,
   resolveFirebaseConfig,
   restoreArchivedSession,
+  restoreWorkspaceBackup,
   saveMasterItem,
   saveWebConfig,
   saveWorkspaceMember,
@@ -55,7 +56,7 @@ import {
   updateOpnameEntry,
   updateOpnameSession,
   updateWorkspaceTitle
-} from "./firebase-service.js?v=2.2.6";
+} from "./firebase-service.js?v=2.2.7";
 import {
   closeModal,
   getModalRoot,
@@ -76,7 +77,7 @@ import {
   renderMasterView,
   renderMembersView,
   renderReportsSyncView
-} from "./ui-views.js?v=2.2.6";
+} from "./ui-views.js?v=2.2.7";
 import {
   clampQty,
   debounce,
@@ -86,11 +87,12 @@ import {
   masterItemKey,
   matchesWildcardQuery,
   normalizeCustomerForItem,
+  parseAndValidateBackupJson,
   parseInputQty,
   runWithConcurrency,
   summarizeByItem,
   todayIsoDate
-} from "./utils.js?v=2.2.2";
+} from "./utils.js?v=2.2.7";
 
 const appRoot = document.getElementById("app");
 const modalRoot = getModalRoot();
@@ -2199,6 +2201,31 @@ document.addEventListener("click", async (e) => {
         toast(`Excel gabungan diunduh: ${fname}`, "success");
         break;
       }
+      case "toggle-loc-progress": {
+        state.showAllLocProgress = !state.showAllLocProgress;
+        render();
+        break;
+      }
+      case "filter-loc-progress": {
+        const wh = target.dataset.gudang || "";
+        const loc = target.dataset.location || "";
+        if (state.entryGudang === wh && state.entryLocation === loc) {
+          state.entryGudang = "";
+          state.entryLocation = "";
+        } else {
+          state.entryGudang = wh;
+          state.entryLocation = loc;
+        }
+        state.entryLinesLimit = 100;
+        state.entrySummaryLimit = 100;
+        state.entryUncountedLimit = 100;
+        render();
+        break;
+      }
+      case "open-restore-backup": {
+        openRestoreBackupModal();
+        break;
+      }
       case "backup-workspace-json": {
         toast("Menyiapkan backup lengkap workspace (paralel)…");
         const map = new Map();
@@ -2614,6 +2641,114 @@ async function boot() {
       stopIdleMonitor();
       state.accessDenied = `Gagal memverifikasi akses workspace: ${err.message}`;
       render();
+    }
+  });
+}
+
+function openRestoreBackupModal() {
+  let parsedPayload = null;
+  let selectedFileName = "";
+
+  openModal({
+    title: "Restore dari Backup JSON",
+    bodyHtml: `
+      <div style="display:flex;flex-direction:column;gap:12px;">
+        <div class="hint-box">
+          Mode aman: <strong>gabung / tambah baru</strong>. Master Data diperbarui berdasarkan kunci (Kode + Gudang + Lokasi), sedangkan Sesi Opname dipulihkan sebagai sesi baru sehingga data yang sudah ada tidak terhapus otomatis.
+        </div>
+        <div class="form-field">
+          <label for="restore-json-input">Pilih File Backup (.json, maks. 10 MB)</label>
+          <input class="input" id="restore-json-input" type="file" accept=".json,application/json" />
+        </div>
+        <div id="restore-json-preview"></div>
+        <div id="restore-json-progress" style="display:none;flex-direction:column;gap:6px;">
+          <div style="display:flex;justify-content:space-between;font-size:12px;">
+            <span id="restore-json-status">Memulihkan data…</span>
+            <strong class="mono" id="restore-json-pct">0%</strong>
+          </div>
+          <div class="progress"><div class="progress-fill" id="restore-json-bar" style="width:0%;"></div></div>
+        </div>
+      </div>
+    `,
+    footerHtml: `
+      <button class="btn" id="restore-json-cancel" type="button">Batal</button>
+      <button class="btn btn-primary" id="restore-json-confirm" type="button" disabled>Pulihkan Data</button>
+    `
+  });
+
+  const input = document.getElementById("restore-json-input");
+  const preview = document.getElementById("restore-json-preview");
+  const confirmBtn = document.getElementById("restore-json-confirm");
+  const cancelBtn = document.getElementById("restore-json-cancel");
+  const progWrap = document.getElementById("restore-json-progress");
+  const progStatus = document.getElementById("restore-json-status");
+  const progPct = document.getElementById("restore-json-pct");
+  const progBar = document.getElementById("restore-json-bar");
+
+  cancelBtn?.addEventListener("click", closeModal);
+
+  input?.addEventListener("change", async () => {
+    parsedPayload = null;
+    confirmBtn.disabled = true;
+    const file = input.files?.[0];
+    if (!file) {
+      preview.innerHTML = "";
+      return;
+    }
+    selectedFileName = file.name || "backup.json";
+    preview.innerHTML = `<div class="helper-text">Memeriksa file backup…</div>`;
+    try {
+      const text = await file.text();
+      parsedPayload = parseAndValidateBackupJson(text, file.size);
+      preview.innerHTML = `
+        <div class="auth-meta">
+          <div>File: <strong>${esc(selectedFileName)}</strong></div>
+          <div>Workspace asal: <strong>${esc(parsedPayload.workspaceTitle || "-")}</strong></div>
+          <div>Master Data: <strong class="mono">${parsedPayload.masterItems.length} item</strong></div>
+          <div>Sesi Opname: <strong class="mono">${parsedPayload.sessions.length} sesi</strong> (${parsedPayload.totalEntryCount} baris hitungan)</div>
+        </div>
+      `;
+      confirmBtn.disabled = false;
+    } catch (err) {
+      preview.innerHTML = `<div class="error-box">${esc(err.message)}</div>`;
+    }
+  });
+
+  confirmBtn?.addEventListener("click", async () => {
+    if (!parsedPayload) return;
+    confirmBtn.disabled = true;
+    cancelBtn.disabled = true;
+    input.disabled = true;
+    progWrap.style.display = "flex";
+    try {
+      const res = await restoreWorkspaceBackup(
+        state.workspaceId,
+        state.user,
+        parsedPayload,
+        state.masterItems,
+        (done, total, label) => {
+          const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 100;
+          if (progStatus) progStatus.textContent = label || "Memulihkan…";
+          if (progPct) progPct.textContent = `${pct}%`;
+          if (progBar) progBar.style.width = `${pct}%`;
+        }
+      );
+      logAudit({
+        action: "RESTORE_BACKUP",
+        category: "BACKUP",
+        target: selectedFileName,
+        detail: `${res.masterCreated} master baru, ${res.masterUpdated} diperbarui, ${res.sessionsRestored} sesi (${res.entriesRestored} baris) dipulihkan.`
+      });
+      closeModal();
+      toast(
+        `Restore selesai: ${res.masterCreated + res.masterUpdated} master & ${res.sessionsRestored} sesi dipulihkan.`,
+        "success"
+      );
+    } catch (err) {
+      confirmBtn.disabled = false;
+      cancelBtn.disabled = false;
+      input.disabled = false;
+      toast(`Restore gagal: ${err.message}`, "error");
     }
   });
 }

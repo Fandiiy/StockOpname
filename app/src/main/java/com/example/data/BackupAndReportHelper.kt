@@ -112,6 +112,193 @@ object BackupAndReportHelper {
         return root.toString(2).toByteArray(Charsets.UTF_8)
     }
 
+    const val MAX_BACKUP_FILE_BYTES = 10 * 1024 * 1024
+    const val MAX_BACKUP_MASTER_ITEMS = 50_000
+    const val MAX_BACKUP_SESSIONS = 500
+    const val MAX_BACKUP_TOTAL_ENTRIES = 50_000
+    private val DATE_REGEX = Regex("^\\d{4}-\\d{2}-\\d{2}$")
+    private val SAFE_ID_REGEX = Regex("[^a-zA-Z0-9_\\-]")
+
+    data class BackupEntryPayload(
+        val masterItemId: String,
+        val itemCode: String,
+        val description: String,
+        val um: String,
+        val location: String,
+        val gudang: String,
+        val customer: String,
+        val systemQty: Double,
+        val actualQty: Double,
+        val variance: Double,
+        val note: String,
+        val unlisted: Boolean
+    )
+
+    data class BackupSessionPayload(
+        val sessionDate: String,
+        val title: String,
+        val warehouse: String,
+        val picCounter: String,
+        val picChecker: String,
+        val notes: String,
+        val status: String,
+        val createdByEmail: String,
+        val entries: List<BackupEntryPayload>
+    )
+
+    data class BackupRestorePayload(
+        val workspaceTitle: String,
+        val exportedAt: String,
+        val masterItems: List<MasterItemDraft>,
+        val sessions: List<BackupSessionPayload>,
+        val totalEntryCount: Int
+    )
+
+    fun parseAndValidateBackupJson(bytes: ByteArray): Result<BackupRestorePayload> = runCatching {
+        require(bytes.isNotEmpty()) { "File backup kosong." }
+        require(bytes.size <= MAX_BACKUP_FILE_BYTES) {
+            "Ukuran file backup melebihi batas maksimal ${MAX_BACKUP_FILE_BYTES / (1024 * 1024)} MB."
+        }
+        val text = String(bytes, Charsets.UTF_8).removePrefix("\uFEFF")
+        val root = JSONObject(text)
+        val hasMaster = root.has("masterItems") && !root.isNull("masterItems")
+        val hasSessions = root.has("sessions") && !root.isNull("sessions")
+        require(hasMaster || hasSessions) {
+            "Format JSON tidak dikenali. Pastikan file berasal dari fitur Backup Lengkap StokOpname."
+        }
+
+        val workspaceTitle = root.optString("workspaceTitle", "").trim().take(100)
+        val exportedAt = root.optString("exportedAt", "").trim().take(40)
+        val fallbackDate = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+
+        val masterItems = mutableListOf<MasterItemDraft>()
+        if (hasMaster) {
+            val arr = root.getJSONArray("masterItems")
+            require(arr.length() <= MAX_BACKUP_MASTER_ITEMS) {
+                "Jumlah Master Data melebihi batas aman ($MAX_BACKUP_MASTER_ITEMS item)."
+            }
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val code = obj.optString("itemCode", "").trim().take(64)
+                val desc = obj.optString("description", "").trim().take(160)
+                if (code.isBlank() || desc.isBlank()) continue
+                val gudang = obj.optString("gudang", "").trim().take(80)
+                val location = obj.optString("location", "").trim().take(60)
+                val customer = AppConfig.normalizeCustomerForItem(
+                    gudang,
+                    location,
+                    obj.optString("customer", "")
+                )
+                val um = obj.optString("um", "Pcs").trim().ifBlank { "Pcs" }.take(24)
+                val qty = QtyUtils.clampQty(obj.optDouble("qty", 0.0).takeIf { it.isFinite() } ?: 0.0)
+                masterItems.add(
+                    MasterItemDraft(
+                        itemCode = code,
+                        description = desc,
+                        um = um,
+                        location = location,
+                        gudang = gudang,
+                        qty = qty,
+                        customer = customer
+                    )
+                )
+            }
+        }
+
+        val sessions = mutableListOf<BackupSessionPayload>()
+        var totalEntries = 0
+        if (hasSessions) {
+            val sArr = root.getJSONArray("sessions")
+            require(sArr.length() <= MAX_BACKUP_SESSIONS) {
+                "Jumlah sesi melebihi batas aman ($MAX_BACKUP_SESSIONS sesi)."
+            }
+            for (i in 0 until sArr.length()) {
+                val sObj = sArr.optJSONObject(i) ?: continue
+                val title = sObj.optString("title", "").trim().take(100)
+                if (title.isBlank()) continue
+                val rawDate = sObj.optString("sessionDate", "").trim()
+                val sessionDate = if (DATE_REGEX.matches(rawDate)) rawDate else fallbackDate
+                val status = if (sObj.optString("status", "DRAFT").trim().equals("SELESAI", ignoreCase = true)) {
+                    SessionStatus.SELESAI.wireValue
+                } else {
+                    SessionStatus.DRAFT.wireValue
+                }
+                val entries = mutableListOf<BackupEntryPayload>()
+                val eArr = sObj.optJSONArray("entries")
+                if (eArr != null) {
+                    totalEntries += eArr.length()
+                    require(totalEntries <= MAX_BACKUP_TOTAL_ENTRIES) {
+                        "Total baris hitungan melebihi batas aman ($MAX_BACKUP_TOTAL_ENTRIES baris)."
+                    }
+                    for (j in 0 until eArr.length()) {
+                        val eObj = eArr.optJSONObject(j) ?: continue
+                        val itemCode = eObj.optString("itemCode", "").trim().take(64)
+                        val description = eObj.optString("description", "").trim().take(160)
+                        if (itemCode.isBlank() || description.isBlank()) continue
+                        val gudang = eObj.optString("gudang", "").trim().take(80)
+                        val location = eObj.optString("location", "").trim().take(60)
+                        val unlisted = eObj.optBoolean("unlisted", false)
+                        val systemQty = if (unlisted) 0.0 else QtyUtils.clampQty(
+                            eObj.optDouble("systemQty", 0.0).takeIf { it.isFinite() } ?: 0.0
+                        )
+                        val actualQty = QtyUtils.clampQty(
+                            eObj.optDouble("actualQty", 0.0).takeIf { it.isFinite() } ?: 0.0
+                        )
+                        val rawMasterId = eObj.optString("masterItemId", "").trim()
+                            .replace(SAFE_ID_REGEX, "_")
+                            .take(128)
+                            .ifBlank { "restored_${i}_${j}" }
+                        entries.add(
+                            BackupEntryPayload(
+                                masterItemId = rawMasterId,
+                                itemCode = itemCode,
+                                description = description,
+                                um = eObj.optString("um", "Pcs").trim().ifBlank { "Pcs" }.take(24),
+                                location = location,
+                                gudang = gudang,
+                                customer = AppConfig.normalizeCustomerForItem(
+                                    gudang,
+                                    location,
+                                    eObj.optString("customer", "")
+                                ),
+                                systemQty = systemQty,
+                                actualQty = actualQty,
+                                variance = QtyUtils.computeVariance(actualQty, systemQty),
+                                note = eObj.optString("note", "").trim().take(240),
+                                unlisted = unlisted
+                            )
+                        )
+                    }
+                }
+                sessions.add(
+                    BackupSessionPayload(
+                        sessionDate = sessionDate,
+                        title = title,
+                        warehouse = sObj.optString("warehouse", "").trim().take(80),
+                        picCounter = sObj.optString("picCounter", "-").trim().ifBlank { "-" }.take(80),
+                        picChecker = sObj.optString("picChecker", "-").trim().ifBlank { "-" }.take(80),
+                        notes = sObj.optString("notes", "").trim().take(400),
+                        status = status,
+                        createdByEmail = sObj.optString("createdByEmail", "").trim().lowercase().take(120),
+                        entries = entries
+                    )
+                )
+            }
+        }
+
+        require(masterItems.isNotEmpty() || sessions.isNotEmpty()) {
+            "File backup tidak berisi Master Data maupun Sesi Opname yang valid."
+        }
+
+        BackupRestorePayload(
+            workspaceTitle = workspaceTitle,
+            exportedAt = exportedAt,
+            masterItems = masterItems,
+            sessions = sessions,
+            totalEntryCount = totalEntries
+        )
+    }
+
     // Hold a short-lived reference until PrintManager takes over the document adapter.
     @Volatile
     private var activePrintWebView: WebView? = null

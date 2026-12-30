@@ -709,6 +709,9 @@ private fun StokOpnameShell(
                                                         pendingExport = PendingExport(fileName, ExcelExporter.JSON_MIME, bytes)
                                                     }
                                                 },
+                                                onConfirmRestoreBackupJson = { fileName, payload ->
+                                                    viewModel.restoreWorkspaceBackup(payload, fileName)
+                                                },
                                                 onDeleteAllSessions = { viewModel.deleteAllSessions() },
                                                 onDeleteAllMasterItems = { viewModel.deleteAllMasterItems() },
                                                 onSignOut = {

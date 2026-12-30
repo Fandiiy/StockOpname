@@ -985,3 +985,114 @@ async function commitDeletesInChunks(refs, onProgress) {
     onProgress?.(done, refs.length);
   }
 }
+
+export async function restoreWorkspaceBackup(
+  workspaceId,
+  currentUser,
+  payload,
+  existingMasterItems = [],
+  onProgress
+) {
+  const actorEmail = String(currentUser?.email || "").trim().toLowerCase();
+  if (!workspaceId || !actorEmail) {
+    throw new Error("Sesi Admin tidak valid.");
+  }
+
+  let masterCreated = 0;
+  let masterUpdated = 0;
+  let sessionsRestored = 0;
+  let entriesRestored = 0;
+  const totalSteps =
+    (payload.masterItems?.length || 0) +
+    (payload.sessions?.reduce((acc, s) => acc + 1 + (s.entries?.length || 0), 0) || 0);
+  let completedSteps = 0;
+
+  if (payload.masterItems && payload.masterItems.length > 0) {
+    const res = await importMasterItemsBatch(
+      workspaceId,
+      payload.masterItems,
+      existingMasterItems,
+      (done) => {
+        onProgress?.(
+          Math.min(totalSteps, completedSteps + done),
+          totalSteps,
+          `Memulihkan Master Data (${done}/${payload.masterItems.length})…`
+        );
+      }
+    );
+    masterCreated = res.created || 0;
+    masterUpdated = res.updated || 0;
+    completedSteps += payload.masterItems.length;
+  }
+
+  for (const s of payload.sessions || []) {
+    const entries = s.entries || [];
+    const counts = computeSessionCounts(entries);
+    const origNote =
+      s.createdByEmail && s.createdByEmail.toLowerCase() !== actorEmail
+        ? ` [Dipulihkan dari backup; pembuat awal: ${s.createdByEmail}]`
+        : " [Dipulihkan dari backup]";
+    const notes = (String(s.notes || "").trim() + origNote).trim().slice(0, 400);
+
+    const sessionRef = doc(collection(db, "users", workspaceId, "opname_sessions"));
+    await setDoc(sessionRef, {
+      sessionDate: s.sessionDate,
+      title: String(s.title || "Sesi Backup").trim().slice(0, 100),
+      warehouse: String(s.warehouse || "").trim().slice(0, 80),
+      picCounter: String(s.picCounter || "-").trim().slice(0, 80) || "-",
+      picChecker: String(s.picChecker || "-").trim().slice(0, 80) || "-",
+      notes,
+      status: "DRAFT",
+      totalItems: counts.totalItems,
+      matchedItems: counts.matchedItems,
+      varianceItems: counts.varianceItems,
+      createdByRole: "ADMIN",
+      createdByEmail: actorEmail,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    });
+    completedSteps += 1;
+    onProgress?.(completedSteps, totalSteps, `Memulihkan sesi "${s.title}"…`);
+
+    for (let i = 0; i < entries.length; i += 350) {
+      const chunk = entries.slice(i, i + 350);
+      const batch = writeBatch(db);
+      chunk.forEach((e) => {
+        const entryRef = doc(collection(db, "users", workspaceId, "opname_sessions", sessionRef.id, "entries"));
+        const systemQty = e.unlisted ? 0 : clampQty(e.systemQty);
+        const actualQty = clampQty(e.actualQty);
+        batch.set(entryRef, {
+          masterItemId: String(e.masterItemId || entryRef.id).replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 128),
+          itemCode: String(e.itemCode || "ITEM").trim().slice(0, 64),
+          description: String(e.description || "-").trim().slice(0, 160),
+          um: String(e.um || "Pcs").trim().slice(0, 24) || "Pcs",
+          location: String(e.location || "").trim().slice(0, 60),
+          gudang: String(e.gudang || "").trim().slice(0, 80),
+          customer: normalizeCustomerForItem(e.gudang, e.location, e.customer),
+          systemQty,
+          actualQty,
+          variance: computeVariance(actualQty, systemQty),
+          note: String(e.note || "").trim().slice(0, 240),
+          unlisted: Boolean(e.unlisted),
+          countedAt: serverTimestamp(),
+          updatedAt: serverTimestamp()
+        });
+      });
+      await batch.commit();
+      entriesRestored += chunk.length;
+      completedSteps += chunk.length;
+      onProgress?.(completedSteps, totalSteps, `Memulihkan baris hitungan "${s.title}"…`);
+    }
+
+    if (s.status === "SELESAI") {
+      await updateDoc(sessionRef, {
+        status: "SELESAI",
+        updatedAt: serverTimestamp()
+      });
+    }
+    sessionsRestored += 1;
+  }
+
+  return { masterCreated, masterUpdated, sessionsRestored, entriesRestored };
+}
+

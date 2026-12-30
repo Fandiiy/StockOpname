@@ -2,10 +2,11 @@
  * Pure HTML view renderers for StokOpname Web Admin.
  * All dynamic strings are strictly escaped with `esc()`.
  */
-import { isDefaultAdminEmail } from "./firebase-service.js?v=2.2.2";
+import { isDefaultAdminEmail } from "./firebase-service.js?v=2.2.7";
 import {
   APP_VERSION,
   EPSILON,
+  computePeriodComparison,
   esc,
   formatDateTime,
   formatIsoDate,
@@ -17,8 +18,9 @@ import {
   matchesWildcardQuery,
   normalizeCustomerForItem,
   summarizeByItem,
+  summarizeProgressByLocation,
   toMillis
-} from "./utils.js?v=2.2.2";
+} from "./utils.js?v=2.2.7";
 
 const PAGE_SIZE = 100;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -687,15 +689,67 @@ function renderSessionDetailCard(state, session, summaries, matchedCount, varian
 
         ${
           state.masterItems.length > 0
-            ? `
-              <div style="display:flex;flex-direction:column;gap:4px;">
-                <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--text-muted);">
-                  <span>Progress Cakupan Master Data</span>
-                  <strong class="mono">${totalCountedUnique} / ${state.masterItems.length} item (${pct}%)</strong>
-                </div>
-                <div class="progress"><div class="progress-fill" style="width:${pct}%;"></div></div>
-              </div>
-            `
+            ? (() => {
+                const locRows = summarizeProgressByLocation(state.masterItems, state.activeEntries);
+                const shownLocs = state.showAllLocProgress ? locRows : locRows.slice(0, 6);
+                return `
+                  <div style="display:flex;flex-direction:column;gap:8px;">
+                    <div style="display:flex;flex-direction:column;gap:4px;">
+                      <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--text-muted);">
+                        <span>Progress Cakupan Master Data</span>
+                        <strong class="mono">${totalCountedUnique} / ${state.masterItems.length} item (${pct}%)</strong>
+                      </div>
+                      <div class="progress"><div class="progress-fill" style="width:${pct}%;"></div></div>
+                    </div>
+                    ${
+                      locRows.length > 0
+                        ? `
+                          <div class="loc-progress-section">
+                            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
+                              <span style="font-size:12px;font-weight:700;color:var(--text);">Progres per Gudang / Location (${locRows.length})</span>
+                              ${
+                                locRows.length > 6
+                                  ? `<button class="btn btn-sm" type="button" data-action="toggle-loc-progress">${state.showAllLocProgress ? "Ringkas" : `Lihat Semua (${locRows.length})`}</button>`
+                                  : ""
+                              }
+                            </div>
+                            <div class="loc-progress-grid">
+                              ${shownLocs
+                                .map((lp) => {
+                                  const whLabel = lp.gudang || "(Tanpa Gudang)";
+                                  const locLabel = lp.location || "(Tanpa Lokasi)";
+                                  const isSelected = state.entryGudang === lp.gudang && state.entryLocation === lp.location && (lp.gudang || lp.location);
+                                  const barTone = lp.percent >= 100 ? "is-done" : lp.percent >= 50 ? "is-mid" : "";
+                                  return `
+                                    <button
+                                      type="button"
+                                      class="loc-progress-card ${isSelected ? "is-active" : ""}"
+                                      data-action="filter-loc-progress"
+                                      data-gudang="${esc(lp.gudang)}"
+                                      data-location="${esc(lp.location)}"
+                                      title="Klik untuk memfilter ${esc(whLabel)} / ${esc(locLabel)}"
+                                    >
+                                      <div class="loc-progress-head">
+                                        <span class="loc-progress-name">${esc(whLabel)} • ${esc(locLabel)}</span>
+                                        <strong class="mono">${lp.percent}%</strong>
+                                      </div>
+                                      <div class="progress progress--sm"><div class="progress-fill ${barTone}" style="width:${lp.percent}%;"></div></div>
+                                      <div class="loc-progress-meta">
+                                        <span>${lp.countedMaster}/${lp.totalMaster} item</span>
+                                        <span>${lp.matchedItems} sesuai • ${lp.varianceItems} selisih</span>
+                                      </div>
+                                    </button>
+                                  `;
+                                })
+                                .join("")}
+                            </div>
+                          </div>
+                        `
+                        : ""
+                    }
+                  </div>
+                `;
+              })()
             : ""
         }
 
@@ -1306,13 +1360,87 @@ export function renderReportsSyncView(state) {
         </div>
       </div>
       <div class="card">
-        <div class="card-header"><h3>Backup Lengkap Workspace</h3></div>
+        <div class="card-header"><h3>Backup &amp; Restore Workspace</h3></div>
         <div class="card-body" style="display:flex;flex-direction:column;gap:8px;">
-          <p class="helper-text" style="margin:0;">Unduh arsip cadangan seluruh Master Data, Sesi Opname beserta detail baris, dan Akun Tim dalam satu file JSON.</p>
+          <p class="helper-text" style="margin:0;">Unduh cadangan lengkap atau pulihkan Master Data &amp; Sesi Opname dari file Backup JSON (aman, tidak menghapus data baru).</p>
           <button class="btn" data-action="backup-workspace-json">Unduh Backup Lengkap (.json)</button>
+          <button class="btn btn-sm" data-action="open-restore-backup">Restore dari Backup (.json)</button>
         </div>
       </div>
     </div>
+
+    ${(() => {
+      const comparisonRows = computePeriodComparison(state.sessions);
+      if (comparisonRows.length === 0) return "";
+      const avgAcc =
+        comparisonRows.filter((r) => r.totalItems > 0).length > 0
+          ? comparisonRows
+              .filter((r) => r.totalItems > 0)
+              .reduce((acc, r) => acc + r.accuracyPercent, 0) /
+            comparisonRows.filter((r) => r.totalItems > 0).length
+          : 0;
+      return `
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3>Perbandingan Akurasi Antar Periode</h3>
+              <div class="helper-text">Rata-rata akurasi sesi terhitung: <strong>${avgAcc.toFixed(1)}%</strong> (${comparisonRows.length} sesi)</div>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Tanggal</th>
+                  <th>Sesi / Periode</th>
+                  <th>Status</th>
+                  <th class="num">Item Unik</th>
+                  <th class="num">Sesuai / Selisih</th>
+                  <th style="min-width:170px;">Akurasi Stok</th>
+                  <th class="num">Tren vs Sebelumnya</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${comparisonRows
+                  .slice(0, 12)
+                  .map((r) => {
+                    const accPct = Math.round(r.accuracyPercent);
+                    const tone = accPct >= 95 ? "is-done" : accPct >= 80 ? "is-mid" : "is-low";
+                    const deltaHtml =
+                      r.accuracyDeltaPercent === null
+                        ? `<span class="helper-text">—</span>`
+                        : r.accuracyDeltaPercent > 0.05
+                        ? `<span class="badge badge-success">▲ +${r.accuracyDeltaPercent.toFixed(1)}%</span>`
+                        : r.accuracyDeltaPercent < -0.05
+                        ? `<span class="badge badge-danger">▼ ${r.accuracyDeltaPercent.toFixed(1)}%</span>`
+                        : `<span class="badge">0.0%</span>`;
+                    return `
+                      <tr>
+                        <td class="mono">${esc(formatIsoDate(r.sessionDate))}</td>
+                        <td>
+                          <strong>${esc(r.title)}</strong>
+                          ${r.warehouse ? `<div class="helper-text">${esc(r.warehouse)}</div>` : ""}
+                        </td>
+                        <td><span class="badge ${r.status === "SELESAI" ? "badge-success" : "badge-warning"}">${esc(r.status)}</span></td>
+                        <td class="num">${r.totalItems}</td>
+                        <td class="num">${r.matchedItems} / ${r.varianceItems}</td>
+                        <td>
+                          <div style="display:flex;align-items:center;gap:8px;">
+                            <div class="progress progress--sm" style="flex:1;"><div class="progress-fill ${tone}" style="width:${accPct}%;"></div></div>
+                            <strong class="mono" style="font-size:12px;min-width:44px;text-align:right;">${r.totalItems > 0 ? `${r.accuracyPercent.toFixed(1)}%` : "-"}</strong>
+                          </div>
+                        </td>
+                        <td class="num">${deltaHtml}</td>
+                      </tr>
+                    `;
+                  })
+                  .join("")}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    })()}
 
     <div class="card">
       <div class="card-header">

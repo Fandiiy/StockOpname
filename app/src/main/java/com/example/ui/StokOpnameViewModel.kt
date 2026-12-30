@@ -1745,6 +1745,66 @@ class StokOpnameViewModel(
         }
     }
 
+    fun restoreWorkspaceBackup(
+        payload: BackupAndReportHelper.BackupRestorePayload,
+        fileName: String
+    ) {
+        if (!isAdmin.value) {
+            _events.tryEmit("Hanya Admin atau Co-Admin yang dapat memulihkan backup.")
+            return
+        }
+        if (_isExporting.value || _operationProgress.value != null) return
+        val ws = activeWorkspace.value ?: return
+        val existingMasters = currentMasterItems
+        val online = isOnline.value
+        val totalWork = (payload.masterItems.size + payload.totalEntryCount + payload.sessions.size).coerceAtLeast(1)
+        viewModelScope.launch {
+            _isExporting.value = true
+            _operationProgress.value = OperationProgress(
+                title = "Memulihkan Backup JSON",
+                detail = "Menyiapkan ${payload.masterItems.size} master & ${payload.sessions.size} sesi…",
+                current = 0,
+                total = totalWork
+            )
+            try {
+                repository.restoreWorkspaceBackup(
+                    workspaceId = ws.workspaceId,
+                    payload = payload,
+                    existingMasterItems = existingMasters,
+                    isOnline = online,
+                    onProgress = { done, total, detail ->
+                        _operationProgress.value = OperationProgress(
+                            title = "Memulihkan Backup JSON",
+                            detail = detail,
+                            current = done.coerceAtMost(total),
+                            total = total.coerceAtLeast(1)
+                        )
+                    }
+                ).onSuccess { result ->
+                    logAudit(
+                        ws.workspaceId,
+                        "RESTORE_BACKUP",
+                        AuditCategory.BACKUP,
+                        fileName.ifBlank { "backup.json" },
+                        "Merge restore: +${result.masterCreated} master baru, ${result.masterUpdated} diperbarui, ${result.sessionsRestored} sesi (${result.entriesRestored} baris)"
+                    )
+                    _events.tryEmit(
+                        "Restore selesai: ${result.masterCreated} master baru, ${result.masterUpdated} diperbarui, ${result.sessionsRestored} sesi (${result.entriesRestored} baris)."
+                    )
+                }.onFailure { err ->
+                    _events.tryEmit(err.localizedMessage ?: "Gagal memulihkan backup JSON.")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _events.tryEmit(e.localizedMessage ?: "Gagal memulihkan backup JSON.")
+            } finally {
+                _isExporting.value = false
+                _operationProgress.value = null
+            }
+        }
+    }
+
     private companion object {
         const val TAG = "StokOpnameVM"
         const val STOP_TIMEOUT_MS = 5000L
