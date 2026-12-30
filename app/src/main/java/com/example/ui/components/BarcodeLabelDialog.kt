@@ -55,6 +55,7 @@ import com.example.data.BarcodeGenerator.LabelFormat
 import com.example.data.MasterItem
 import com.example.data.MasterItemDraft
 import com.example.data.QrCodeGenerator
+import com.example.data.QrPayloadHelper
 import com.example.ui.theme.MonoStyle
 
 /**
@@ -71,17 +72,25 @@ fun InlineBarcodePreview(
     customer: String = "",
     showDetails: Boolean = true,
     format: LabelFormat = LabelFormat.CODE128,
+    includeLocationInQr: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val cleanCode = remember(itemCode) { BarcodeGenerator.sanitizeItemCode(itemCode) }
     val resolvedFormat = remember(cleanCode, format) {
         BarcodeGenerator.resolveLabelFormat(cleanCode, format)
     }
+    val qrPayload = remember(cleanCode, gudang, location, resolvedFormat, includeLocationInQr) {
+        if (resolvedFormat == LabelFormat.QR && includeLocationInQr) {
+            QrPayloadHelper.encodeItemPayload(cleanCode, gudang, location, includeLocation = true)
+        } else {
+            QrPayloadHelper.EncodedQrPayload(cleanCode, isStructured = false, fellBackToPlain = false)
+        }
+    }
     val barcodeModules = remember(cleanCode, resolvedFormat) {
         if (resolvedFormat == LabelFormat.CODE128) BarcodeGenerator.encodeCode128B(cleanCode) else null
     }
-    val qrMatrix = remember(cleanCode, resolvedFormat) {
-        if (resolvedFormat == LabelFormat.QR) QrCodeGenerator.encode(cleanCode) else null
+    val qrMatrix = remember(qrPayload.text, resolvedFormat) {
+        if (resolvedFormat == LabelFormat.QR) QrCodeGenerator.encode(qrPayload.text) else null
     }
     val normCustomer = remember(gudang, location, customer) {
         AppConfig.normalizeCustomerForItem(gudang, location, customer)
@@ -170,7 +179,7 @@ fun InlineBarcodePreview(
                         }
                     }
                     Text(
-                        text = "$cleanCode  [QR]",
+                        text = if (qrPayload.isStructured) "$cleanCode  [QR+]" else "$cleanCode  [QR]",
                         style = MonoStyle.copy(fontWeight = FontWeight.Bold),
                         color = Color(0xFF0F172A),
                         textAlign = TextAlign.Center
@@ -244,11 +253,19 @@ fun BarcodeGeneratorDialog(
     var customer by remember { mutableStateOf(initialItem?.customer.orEmpty()) }
     var showDetails by remember { mutableStateOf(true) }
     var selectedFormat by remember { mutableStateOf(LabelFormat.AUTO) }
+    var includeLocationInQr by remember { mutableStateOf(true) }
     var pendingPngBytes by remember { mutableStateOf<ByteArray?>(null) }
 
     val cleanCode = remember(itemCode) { BarcodeGenerator.sanitizeItemCode(itemCode) }
     val effectiveFormat = remember(cleanCode, selectedFormat) {
         BarcodeGenerator.resolveLabelFormat(cleanCode, selectedFormat)
+    }
+    val qrPayloadInfo = remember(cleanCode, gudang, location, effectiveFormat, includeLocationInQr) {
+        if (effectiveFormat == LabelFormat.QR && includeLocationInQr) {
+            QrPayloadHelper.encodeItemPayload(cleanCode, gudang, location, includeLocation = true)
+        } else {
+            QrPayloadHelper.EncodedQrPayload(cleanCode, isStructured = false, fellBackToPlain = false)
+        }
     }
     val isDpilMfg = AppConfig.isDpilMfg(gudang, location)
 
@@ -290,7 +307,8 @@ fun BarcodeGeneratorDialog(
                     gudang = gudang,
                     customer = customer,
                     showDetails = showDetails,
-                    format = selectedFormat
+                    format = selectedFormat,
+                    includeLocationInQr = includeLocationInQr
                 )
 
                 Text(
@@ -335,6 +353,49 @@ fun BarcodeGeneratorDialog(
                         label = { Text("Kode Saja") },
                         modifier = Modifier.weight(1f)
                     )
+                }
+
+                if (effectiveFormat == LabelFormat.QR && (gudang.isNotBlank() || location.isNotBlank())) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "Isi Data QR Code",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilterChip(
+                                selected = includeLocationInQr,
+                                onClick = { includeLocationInQr = true },
+                                label = { Text("QR+ Lokasi") },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("barcode_qr_mode_smart")
+                            )
+                            FilterChip(
+                                selected = !includeLocationInQr,
+                                onClick = { includeLocationInQr = false },
+                                label = { Text("Kode Saja") },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("barcode_qr_mode_plain")
+                            )
+                        }
+                        Text(
+                            text = when {
+                                includeLocationInQr && qrPayloadInfo.fellBackToPlain ->
+                                    "Gabungan kode + lokasi terlalu panjang (>106 byte), otomatis memakai Item Code saja."
+                                includeLocationInQr && qrPayloadInfo.isStructured ->
+                                    "Scan di StokOpname otomatis memilih Gudang & Lokasi yang tepat tanpa dialog duplikat."
+                                else ->
+                                    "QR hanya berisi Item Code agar kompatibel dengan semua scanner eksternal."
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
 
                 if (initialItem == null) {
@@ -411,7 +472,8 @@ fun BarcodeGeneratorDialog(
                                 gudang = gudang,
                                 customer = customer,
                                 showDetails = showDetails,
-                                format = selectedFormat
+                                format = selectedFormat,
+                                includeLocationInQr = includeLocationInQr
                             )
                             if (bmp != null) {
                                 pendingPngBytes = BarcodeGenerator.bitmapToPngBytes(bmp)
@@ -440,7 +502,8 @@ fun BarcodeGeneratorDialog(
                                 gudang = gudang,
                                 customer = customer,
                                 showDetails = showDetails,
-                                format = selectedFormat
+                                format = selectedFormat,
+                                includeLocationInQr = includeLocationInQr
                             )
                             if (bmp != null) {
                                 try {
@@ -479,7 +542,8 @@ fun BarcodeGeneratorDialog(
                             gudang = gudang,
                             customer = customer,
                             showDetails = showDetails,
-                            format = selectedFormat
+                            format = selectedFormat,
+                            includeLocationInQr = includeLocationInQr
                         )
                         if (bmp != null) {
                             BarcodeGenerator.printLabel(context, bmp, "Label_${effectiveFormat.name}_$cleanCode")

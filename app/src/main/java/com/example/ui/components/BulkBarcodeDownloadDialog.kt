@@ -71,6 +71,7 @@ fun BulkBarcodeDownloadDialog(
     var useFilteredOnly by remember { mutableStateOf(hasActiveFilter) }
     var showDetails by remember { mutableStateOf(true) }
     var selectedFormat by remember { mutableStateOf(LabelFormat.AUTO) }
+    var includeLocationInQr by remember { mutableStateOf(true) }
     var requestedColumns by remember { mutableIntStateOf(0) } // 0 = Smart Auto, 2, or 3
     var isWorking by remember { mutableStateOf(false) }
     var progressDone by remember { mutableIntStateOf(0) }
@@ -101,7 +102,8 @@ fun BulkBarcodeDownloadDialog(
                             items = targetItems,
                             showDetails = showDetails,
                             format = selectedFormat,
-                            columns = requestedColumns
+                            columns = requestedColumns,
+                            includeLocationInQr = includeLocationInQr
                         ) { done, total ->
                             progressDone = done
                             progressTotal = total
@@ -137,7 +139,8 @@ fun BulkBarcodeDownloadDialog(
                         BarcodeGenerator.buildAllBarcodesZipBytes(
                             items = targetItems,
                             showDetails = showDetails,
-                            format = selectedFormat
+                            format = selectedFormat,
+                            includeLocationInQr = includeLocationInQr
                         ) { done, total ->
                             progressDone = done
                             progressTotal = total
@@ -234,6 +237,32 @@ fun BulkBarcodeDownloadDialog(
                                 enabled = !isWorking,
                                 label = { Text(fmt.label) },
                                 modifier = Modifier.testTag("bulk_barcode_format_${fmt.name.lowercase()}")
+                            )
+                        }
+                    }
+                }
+
+                if (selectedFormat != LabelFormat.CODE128) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "Isi Data QR Code",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = includeLocationInQr,
+                                onClick = { if (!isWorking) includeLocationInQr = true },
+                                enabled = !isWorking,
+                                label = { Text("QR+ Lokasi") },
+                                modifier = Modifier.testTag("bulk_barcode_qr_smart")
+                            )
+                            FilterChip(
+                                selected = !includeLocationInQr,
+                                onClick = { if (!isWorking) includeLocationInQr = false },
+                                enabled = !isWorking,
+                                label = { Text("Kode Saja") },
+                                modifier = Modifier.testTag("bulk_barcode_qr_plain")
                             )
                         }
                     }
@@ -340,7 +369,8 @@ fun BulkBarcodeDownloadDialog(
                                                     items = targetItems,
                                                     showDetails = showDetails,
                                                     format = selectedFormat,
-                                                    columns = requestedColumns
+                                                    columns = requestedColumns,
+                                                    includeLocationInQr = includeLocationInQr
                                                 ) { done, total ->
                                                     progressDone = done
                                                     progressTotal = total
@@ -389,7 +419,8 @@ fun BulkBarcodeDownloadDialog(
                                                     items = targetItems,
                                                     showDetails = showDetails,
                                                     format = selectedFormat,
-                                                    columns = requestedColumns
+                                                    columns = requestedColumns,
+                                                    includeLocationInQr = includeLocationInQr
                                                 ) { done, total ->
                                                     progressDone = done
                                                     progressTotal = total

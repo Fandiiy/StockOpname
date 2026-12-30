@@ -148,6 +148,7 @@ object BarcodeGenerator {
         customer: String = "",
         showDetails: Boolean = true,
         format: LabelFormat = LabelFormat.AUTO,
+        includeLocationInQr: Boolean = false,
         widthPx: Int = 1200,
         heightPx: Int = if (showDetails) 680 else 480
     ): Bitmap? {
@@ -155,6 +156,11 @@ object BarcodeGenerator {
         if (cleanCode.isEmpty()) return null
         val resolved = resolveLabelFormat(cleanCode, format)
         val normCustomer = AppConfig.normalizeCustomerForItem(gudang, location, customer)
+        val qrPayload = if (resolved == LabelFormat.QR && includeLocationInQr) {
+            QrPayloadHelper.encodeItemPayload(cleanCode, gudang, location, includeLocation = true)
+        } else {
+            QrPayloadHelper.EncodedQrPayload(cleanCode, isStructured = false, fellBackToPlain = false)
+        }
 
         val effectiveHeight = if (resolved == LabelFormat.QR) maxOf(heightPx, if (showDetails) 900 else 760) else heightPx
         val bitmap = Bitmap.createBitmap(widthPx, effectiveHeight, Bitmap.Config.ARGB_8888)
@@ -229,7 +235,7 @@ object BarcodeGenerator {
         }
 
         if (resolved == LabelFormat.QR) {
-            val qr = QrCodeGenerator.encode(cleanCode) ?: return null
+            val qr = QrCodeGenerator.encode(qrPayload.text) ?: return null
             val availH = (barBottom - barTop).coerceAtLeast(120f)
             val availW = (widthPx - 140f).coerceAtLeast(120f)
             val totalModules = qr.size + QrCodeGenerator.DEFAULT_QUIET_ZONE * 2
@@ -259,7 +265,11 @@ object BarcodeGenerator {
             }
         }
 
-        val tag = if (resolved == LabelFormat.QR) "QR" else "C128"
+        val tag = when {
+            resolved == LabelFormat.QR && qrPayload.isStructured -> "QR+"
+            resolved == LabelFormat.QR -> "QR"
+            else -> "C128"
+        }
         val codeLabel = fitTextToWidth("$cleanCode  [$tag]", codePaint, widthPx - 96f)
         canvas.drawText(codeLabel, centerX, effectiveHeight - 48f, codePaint)
         return bitmap
@@ -411,6 +421,7 @@ object BarcodeGenerator {
         showDetails: Boolean = true,
         format: LabelFormat = LabelFormat.AUTO,
         columns: Int = 0,
+        includeLocationInQr: Boolean = false,
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }
     ): ByteArray {
         val encodable = items.mapNotNull { item ->
@@ -418,7 +429,13 @@ object BarcodeGenerator {
             if (cleanCode.isEmpty()) return@mapNotNull null
             val resolved = resolveLabelFormat(cleanCode, format)
             if (resolved == LabelFormat.QR) {
-                if (QrCodeGenerator.encode(cleanCode) == null) return@mapNotNull null
+                val payload = QrPayloadHelper.encodeItemPayload(
+                    cleanCode,
+                    item.gudang,
+                    item.location,
+                    includeLocation = includeLocationInQr
+                )
+                if (QrCodeGenerator.encode(payload.text) == null) return@mapNotNull null
             } else {
                 if (encodeCode128B(cleanCode) == null) return@mapNotNull null
             }
@@ -559,8 +576,16 @@ object BarcodeGenerator {
                         barTop = top + 10f
                     }
 
+                    var isStructuredQr = false
                     if (resolved == LabelFormat.QR) {
-                        val qr = QrCodeGenerator.encode(cleanCode)
+                        val payload = QrPayloadHelper.encodeItemPayload(
+                            cleanCode,
+                            item.gudang,
+                            item.location,
+                            includeLocation = includeLocationInQr
+                        )
+                        isStructuredQr = payload.isStructured
+                        val qr = QrCodeGenerator.encode(payload.text)
                         if (qr != null) {
                             val availH = (barBottom - barTop).coerceAtLeast(36f)
                             val availW = (cellWidth - 16f).coerceAtLeast(36f)
@@ -594,7 +619,11 @@ object BarcodeGenerator {
                         }
                     }
 
-                    val tag = if (resolved == LabelFormat.QR) "QR" else "C128"
+                    val tag = when {
+                        resolved == LabelFormat.QR && isStructuredQr -> "QR+"
+                        resolved == LabelFormat.QR -> "QR"
+                        else -> "C128"
+                    }
                     val codeLabel = fitTextToWidth("$cleanCode [$tag]", codePaint, maxTextWidth)
                     canvas.drawText(codeLabel, centerX, bottom - 6f, codePaint)
 
@@ -621,6 +650,7 @@ object BarcodeGenerator {
         items: List<MasterItem>,
         showDetails: Boolean = true,
         format: LabelFormat = LabelFormat.AUTO,
+        includeLocationInQr: Boolean = false,
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }
     ): ByteArray {
         val out = ByteArrayOutputStream()
@@ -642,6 +672,7 @@ object BarcodeGenerator {
                         customer = item.customer,
                         showDetails = showDetails,
                         format = resolved,
+                        includeLocationInQr = includeLocationInQr,
                         widthPx = 960,
                         heightPx = if (resolved == LabelFormat.QR) {
                             if (showDetails) 900 else 760

@@ -70,11 +70,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.AppConfig
+import com.example.data.BarcodeGenerator
 import com.example.data.ExcelExporter
 import com.example.data.MasterImportParser
 import com.example.data.MasterItem
 import com.example.data.MasterItemDraft
 import com.example.data.MasterSortOption
+import com.example.data.QrPayloadHelper
 import com.example.data.QtyUtils
 import com.example.data.SearchMatcher
 import com.example.data.SyncSnapshot
@@ -212,17 +214,18 @@ fun MasterDataScreen(
 
     if (showScannerForForm || showScannerForSearch) {
         BarcodeScannerOverlay(
-            title = if (showScannerForForm) "Scan Item Code" else "Cari dengan Barcode",
-            subtitle = "Arahkan kamera ke label barcode Item Code",
+            title = if (showScannerForForm) "Scan Item Code" else "Cari QR / Barcode",
+            subtitle = "Arahkan kamera ke label QR Code atau barcode Item Code",
             showQuickModeToggle = false,
             quickIncrementEnabled = false,
-            onCodeDetected = { code ->
+            onCodeDetected = { raw ->
+                val parsedCode = QrPayloadHelper.parse(raw).itemCode
                 if (showScannerForForm) {
-                    scannedItemCode = code
+                    scannedItemCode = parsedCode
                     showScannerForForm = false
                 } else {
-                    rawSearchQuery = code
-                    searchQuery = code
+                    rawSearchQuery = parsedCode
+                    searchQuery = parsedCode
                     showScannerForSearch = false
                 }
             },
@@ -476,7 +479,7 @@ fun MasterDataScreen(
                                         modifier = Modifier.size(18.dp)
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Buat Barcode", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("Buat QR / Barcode", maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                                 if (allItems.isNotEmpty()) {
                                     FilledTonalButton(
@@ -491,7 +494,7 @@ fun MasterDataScreen(
                                             modifier = Modifier.size(18.dp)
                                         )
                                         Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Semua Barcode", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text("Semua Label QR", maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
                                 }
                             }
@@ -1119,8 +1122,13 @@ private fun MasterItemCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
+                val autoLabelTag = if (item.itemCode.trim().length >= BarcodeGenerator.AUTO_QR_MIN_LENGTH) {
+                    "QR Disarankan"
+                } else {
+                    "QR / Code 128"
+                }
                 Text(
-                    text = "U/M: ${item.um}  •  Barcode Code 128",
+                    text = "U/M: ${item.um}  •  $autoLabelTag",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(start = 8.dp)
@@ -1132,7 +1140,7 @@ private fun MasterItemCard(
                     ) {
                         Icon(
                             Icons.Rounded.QrCode2,
-                            contentDescription = "Lihat & cetak barcode",
+                            contentDescription = "Lihat & cetak QR Code / Barcode",
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(21.dp)
                         )

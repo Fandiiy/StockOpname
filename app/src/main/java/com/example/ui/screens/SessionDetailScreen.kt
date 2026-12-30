@@ -89,6 +89,7 @@ import com.example.data.MasterItemDraft
 import com.example.data.OpnameAggregations
 import com.example.data.OpnameEntry
 import com.example.data.OpnameSession
+import com.example.data.QrPayloadHelper
 import com.example.data.QtyUtils
 import com.example.data.SearchMatcher
 import com.example.data.SessionDraft
@@ -387,15 +388,16 @@ fun SessionDetailScreen(
 
     if (showScannerForUnlisted && canEdit) {
         BarcodeScannerOverlay(
-            title = "Scan Kode Barang Temuan",
+            title = "Scan QR / Barcode Temuan",
             subtitle = session.title,
             showQuickModeToggle = false,
             quickIncrementEnabled = false,
             onToggleQuickMode = {},
             lastScanFeedback = null,
             isCodeKnown = { true },
-            onCodeDetected = { code ->
-                unlistedPrefillCode = code
+            onCodeDetected = { raw ->
+                val parsed = QrPayloadHelper.parse(raw)
+                unlistedPrefillCode = parsed.itemCode
                 showScannerForUnlisted = false
                 showUnlistedDialog = true
             },
@@ -409,29 +411,44 @@ fun SessionDetailScreen(
 
     if (showScanner && canEdit) {
         BarcodeScannerOverlay(
-            title = "Scan Stok Aktual",
+            title = "Scan QR / Barcode",
             subtitle = session.title,
             showQuickModeToggle = true,
             quickIncrementEnabled = quickIncrementMode,
             onToggleQuickMode = { quickIncrementMode = it },
             lastScanFeedback = lastScanFeedback,
-            isCodeKnown = { code -> findMastersByCode(code).isNotEmpty() },
-            onCodeDetected = { code ->
-                val matches = findMastersByCode(code)
+            isCodeKnown = { raw ->
+                val parsed = QrPayloadHelper.parse(raw)
+                QrPayloadHelper.findMatchingMasters(raw, masterItems).isNotEmpty() ||
+                    findMastersByCode(parsed.itemCode).isNotEmpty()
+            },
+            onCodeDetected = { raw ->
+                val parsed = QrPayloadHelper.parse(raw)
+                val smartMatches = QrPayloadHelper.findMatchingMasters(raw, masterItems)
+                val matches = if (smartMatches.isNotEmpty()) {
+                    smartMatches
+                } else {
+                    findMastersByCode(parsed.itemCode)
+                }
                 when {
                     matches.isEmpty() -> {
-                        unknownScannedCode = code
+                        unknownScannedCode = parsed.itemCode
                         showScanner = false
                     }
                     matches.size > 1 -> {
-                        duplicateScanMatches = code to matches
+                        duplicateScanMatches = parsed.itemCode to matches
                         showScanner = false
                     }
                     quickIncrementMode -> {
                         val matched = matches.first()
                         val prevCount = entriesByMaster[matched.id]?.size ?: 0
                         onRecordMasterItem(matched, 1.0, "", true, matched.customer)
-                        lastScanFeedback = "Baris baru #${prevCount + 1}: ${matched.description} (1 ${matched.um})"
+                        val locHint = listOfNotNull(
+                            matched.gudang.takeIf { it.isNotBlank() },
+                            matched.location.takeIf { it.isNotBlank() }
+                        ).joinToString("/")
+                        val suffix = if (locHint.isNotBlank()) " [$locHint]" else ""
+                        lastScanFeedback = "Baris baru #${prevCount + 1}: ${matched.description}$suffix (1 ${matched.um})"
                     }
                     else -> {
                         pendingMasterCount = matches.first()
@@ -793,7 +810,7 @@ fun SessionDetailScreen(
                                         modifier = Modifier.size(18.dp)
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Scan Barcode")
+                                    Text("Scan QR / Barcode", maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                                 FilledTonalButton(
                                     onClick = { showMasterPicker = true },
@@ -1326,7 +1343,7 @@ fun SessionDetailScreen(
                                         EmptyStatePanel(
                                             title = "Belum Ada Barang Dihitung",
                                             subtitle = "Pindai barcode barang, pilih dari master data, atau catat barang temuan yang belum ada di master.",
-                                            primaryLabel = "Scan Barcode Sekarang",
+                                            primaryLabel = "Scan QR / Barcode",
                                             onPrimaryClick = {
                                                 lastScanFeedback = null
                                                 showScanner = true

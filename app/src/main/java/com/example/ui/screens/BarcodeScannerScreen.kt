@@ -12,6 +12,7 @@ import android.view.ScaleGestureDetector
 import android.view.ViewGroup
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
@@ -60,6 +61,8 @@ import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.FlashOff
 import androidx.compose.material.icons.rounded.FlashOn
+import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.VolumeUp
@@ -103,12 +106,14 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
 import com.example.ui.theme.MonoStyle
+import com.google.mlkit.vision.barcode.BarcodeScanner
 import com.google.mlkit.vision.barcode.BarcodeScannerOptions
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.common.InputImage
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -153,6 +158,8 @@ fun BarcodeScannerOverlay(
     var torchEnabled by remember { mutableStateOf(false) }
     var hasFlashUnit by remember { mutableStateOf(false) }
     var soundEnabled by remember { mutableStateOf(true) }
+    var qrOnlyMode by remember { mutableStateOf(false) }
+    var galleryError by remember { mutableStateOf<String?>(null) }
     var cameraRef by remember { mutableStateOf<Camera?>(null) }
     var currentZoom by remember { mutableFloatStateOf(1f) }
     var maxZoom by remember { mutableFloatStateOf(1f) }
@@ -166,6 +173,13 @@ fun BarcodeScannerOverlay(
         if (focusTriggerId > 0L) {
             delay(1200L)
             focusPoint = null
+        }
+    }
+
+    LaunchedEffect(galleryError) {
+        if (galleryError != null) {
+            delay(3500L)
+            galleryError = null
         }
     }
 
@@ -195,6 +209,38 @@ fun BarcodeScannerOverlay(
         }
     }
 
+    val galleryScannerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        try {
+            val image = InputImage.fromFilePath(context, uri)
+            val client = BarcodeScanning.getClient(buildScannerOptions(qrOnly = qrOnlyMode))
+            client.process(image)
+                .addOnSuccessListener { barcodes ->
+                    val raw = barcodes.firstNotNullOfOrNull { it.rawValue }
+                    if (!raw.isNullOrBlank()) {
+                        galleryError = null
+                        submitCode(raw, false)
+                    } else {
+                        galleryError = if (qrOnlyMode) {
+                            "QR Code tidak terdeteksi di foto yang dipilih."
+                        } else {
+                            "QR Code / Barcode tidak terdeteksi di foto yang dipilih."
+                        }
+                    }
+                }
+                .addOnFailureListener {
+                    galleryError = "Gagal memindai gambar dari galeri."
+                }
+                .addOnCompleteListener {
+                    client.close()
+                }
+        } catch (_: Exception) {
+            galleryError = "Tidak dapat membuka foto yang dipilih."
+        }
+    }
+
     Surface(
         color = Color(0xFF070D19),
         modifier = Modifier.fillMaxSize()
@@ -203,6 +249,7 @@ fun BarcodeScannerOverlay(
             if (hasCameraPermission) {
                 CameraBarcodePreview(
                     torchEnabled = torchEnabled,
+                    qrOnly = qrOnlyMode,
                     onCameraReady = { cam ->
                         cameraRef = cam
                         hasFlashUnit = cam.cameraInfo.hasFlashUnit()
@@ -309,18 +356,24 @@ fun BarcodeScannerOverlay(
                     ),
                     label = "laser_pos"
                 )
+                val boxWidth = if (qrOnlyMode) 236.dp else 276.dp
+                val boxHeight = if (qrOnlyMode) 236.dp else 184.dp
+                val laserTravel = if (qrOnlyMode) 210.dp else 158.dp
                 Column(
                     modifier = Modifier.align(Alignment.Center),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Box(
-                        modifier = Modifier.size(width = 276.dp, height = 184.dp)
+                        modifier = Modifier.size(width = boxWidth, height = boxHeight)
                     ) {
                         Surface(
                             shape = RoundedCornerShape(20.dp),
                             color = Color.Transparent,
-                            border = BorderStroke(2.5.dp, MaterialTheme.colorScheme.primary),
+                            border = BorderStroke(
+                                2.5.dp,
+                                if (qrOnlyMode) Color(0xFF2DD4BF) else MaterialTheme.colorScheme.primary
+                            ),
                             modifier = Modifier.fillMaxSize()
                         ) {}
                         Box(
@@ -330,7 +383,7 @@ fun BarcodeScannerOverlay(
                                 .offset {
                                     IntOffset(
                                         x = 0,
-                                        y = (progress * 158.dp.toPx()).roundToInt() + 12.dp.roundToPx()
+                                        y = (progress * laserTravel.toPx()).roundToInt() + 12.dp.roundToPx()
                                     )
                                 }
                                 .fillMaxWidth()
@@ -427,7 +480,20 @@ fun BarcodeScannerOverlay(
                             maxLines = 1
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        FilledTonalIconButton(
+                            onClick = {
+                                galleryScannerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                            modifier = Modifier.testTag("scanner_gallery_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PhotoLibrary,
+                                contentDescription = "Scan QR atau Barcode dari galeri"
+                            )
+                        }
                         FilledTonalIconButton(
                             onClick = { soundEnabled = !soundEnabled },
                             modifier = Modifier.testTag("scanner_sound_button")
@@ -458,6 +524,32 @@ fun BarcodeScannerOverlay(
                     }
                 }
 
+                // Scan format mode selector: All (QR + 1D) vs QR Only (square viewfinder)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = Color(0xFF0F172A).copy(alpha = 0.82f),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f))
+                    ) {
+                        Row(modifier = Modifier.padding(4.dp)) {
+                            ModePill(
+                                label = "Semua (QR + 1D)",
+                                selected = !qrOnlyMode,
+                                onClick = { qrOnlyMode = false }
+                            )
+                            ModePill(
+                                label = "Khusus QR",
+                                selected = qrOnlyMode,
+                                onClick = { qrOnlyMode = true }
+                            )
+                        }
+                    }
+                }
+
                 if (showQuickModeToggle) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -480,6 +572,38 @@ fun BarcodeScannerOverlay(
                                     onClick = { onToggleQuickMode(false) }
                                 )
                             }
+                        }
+                    }
+                }
+
+                AnimatedVisibility(
+                    visible = !galleryError.isNullOrBlank(),
+                    enter = fadeIn(),
+                    exit = fadeOut()
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = Color(0xFF78350F).copy(alpha = 0.94f),
+                        border = BorderStroke(1.dp, Color(0xFFFBBF24)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.QrCode2,
+                                contentDescription = null,
+                                tint = Color(0xFFFBBF24),
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = galleryError.orEmpty(),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = Color.White,
+                                maxLines = 2
+                            )
                         }
                     }
                 }
@@ -532,7 +656,7 @@ fun BarcodeScannerOverlay(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "Input Item Code / Barcode Manual",
+                        text = "Input Manual Item Code / QR",
                         style = MaterialTheme.typography.labelMedium,
                         color = Color.White.copy(alpha = 0.8f)
                     )
@@ -543,7 +667,7 @@ fun BarcodeScannerOverlay(
                     ) {
                         OutlinedTextField(
                             value = manualCode,
-                            onValueChange = { manualCode = it.take(64) },
+                            onValueChange = { manualCode = it.take(106) },
                             placeholder = {
                                 Text(
                                     stringResource(R.string.manual_barcode_hint),
@@ -647,10 +771,31 @@ private fun ZoomPill(
     }
 }
 
+private fun buildScannerOptions(qrOnly: Boolean): BarcodeScannerOptions {
+    val builder = BarcodeScannerOptions.Builder()
+    if (qrOnly) {
+        builder.setBarcodeFormats(Barcode.FORMAT_QR_CODE)
+    } else {
+        builder.setBarcodeFormats(
+            Barcode.FORMAT_QR_CODE,
+            Barcode.FORMAT_CODE_128,
+            Barcode.FORMAT_CODE_39,
+            Barcode.FORMAT_CODE_93,
+            Barcode.FORMAT_EAN_13,
+            Barcode.FORMAT_EAN_8,
+            Barcode.FORMAT_UPC_A,
+            Barcode.FORMAT_UPC_E,
+            Barcode.FORMAT_ITF
+        )
+    }
+    return builder.build()
+}
+
 @Suppress("UnsafeOptInUsageError")
 @Composable
 private fun CameraBarcodePreview(
     torchEnabled: Boolean,
+    qrOnly: Boolean,
     onCameraReady: (Camera) -> Unit,
     onZoomChanged: (currentRatio: Float, maxRatio: Float) -> Unit,
     onFocusTapped: (Offset) -> Unit,
@@ -660,21 +805,17 @@ private fun CameraBarcodePreview(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val executor = remember { Executors.newSingleThreadExecutor() }
-    val barcodeScanner = remember {
-        val options = BarcodeScannerOptions.Builder()
-            .setBarcodeFormats(
-                Barcode.FORMAT_QR_CODE,
-                Barcode.FORMAT_CODE_128,
-                Barcode.FORMAT_CODE_39,
-                Barcode.FORMAT_CODE_93,
-                Barcode.FORMAT_EAN_13,
-                Barcode.FORMAT_EAN_8,
-                Barcode.FORMAT_UPC_A,
-                Barcode.FORMAT_UPC_E,
-                Barcode.FORMAT_ITF
-            )
-            .build()
-        BarcodeScanning.getClient(options)
+    val scannerRef = remember { AtomicReference<BarcodeScanner?>(null) }
+
+    DisposableEffect(qrOnly) {
+        val client = BarcodeScanning.getClient(buildScannerOptions(qrOnly = qrOnly))
+        val prev = scannerRef.getAndSet(client)
+        prev?.close()
+        onDispose {
+            if (scannerRef.compareAndSet(client, null)) {
+                client.close()
+            }
+        }
     }
     var activeCamera by remember { mutableStateOf<Camera?>(null) }
 
@@ -762,12 +903,13 @@ private fun CameraBarcodePreview(
                     .build()
                 analysis.setAnalyzer(executor) { imageProxy ->
                     val mediaImage = imageProxy.image
-                    if (mediaImage != null) {
+                    val activeScanner = scannerRef.get()
+                    if (mediaImage != null && activeScanner != null) {
                         val image = InputImage.fromMediaImage(
                             mediaImage,
                             imageProxy.imageInfo.rotationDegrees
                         )
-                        barcodeScanner.process(image)
+                        activeScanner.process(image)
                             .addOnSuccessListener { barcodes: List<Barcode> ->
                                 val raw = barcodes.firstNotNullOfOrNull { it.rawValue }
                                 if (!raw.isNullOrBlank()) {
@@ -775,7 +917,7 @@ private fun CameraBarcodePreview(
                                 }
                             }
                             .addOnFailureListener { e ->
-                                Log.w("Scanner", "Barcode scan gagal", e)
+                                Log.w("Scanner", "QR/Barcode scan gagal", e)
                             }
                             .addOnCompleteListener {
                                 imageProxy.close()
@@ -807,7 +949,7 @@ private fun CameraBarcodePreview(
                 boundProvider?.unbindAll()
             } catch (_: Exception) {
             }
-            barcodeScanner.close()
+            scannerRef.getAndSet(null)?.close()
             executor.shutdown()
         }
     }
